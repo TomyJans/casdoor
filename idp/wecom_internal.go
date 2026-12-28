@@ -122,14 +122,15 @@ type WecomInternalUserResp struct {
 }
 
 type WecomInternalUserDetail struct {
+	Gender  string `json:"gender"`
+	Address string `json:"address"`
 	Errcode int    `json:"errcode"`
 	Errmsg  string `json:"errmsg"`
-	UserId  string `json:"userid"`
-	Gender  string `json:"gender"`
-	Avatar  string `json:"avatar"`
-	Mobile  string `json:"mobile"`
+	Name    string `json:"name"`
 	Email   string `json:"email"`
-	Address string `json:"address"`
+	Avatar  string `json:"avatar"`
+	UserId  string `json:"userid"`
+	Mobile  string `json:"mobile"`
 }
 
 type WecomInternalUserInfo struct {
@@ -166,8 +167,9 @@ func (idp *WeComInternalIdProvider) GetUserInfo(token *oauth2.Token) (*UserInfo,
 		return nil, fmt.Errorf("not an internal user")
 	}
 
+	idStr := oauthStableID(userResp.UserId, "", "", "", userResp.UserEmail)
 	userInfo := UserInfo{
-		Id: userResp.UserId,
+		Id: idStr,
 	}
 
 	// snsapi_privateinfo scope returns user_ticket, use getuserdetail for full private info
@@ -177,7 +179,8 @@ func (idp *WeComInternalIdProvider) GetUserInfo(token *oauth2.Token) (*UserInfo,
 		resp, err = idp.Client.Post(
 			fmt.Sprintf("https://qyapi.weixin.qq.com/cgi-bin/auth/getuserdetail?access_token=%s", accessToken),
 			"application/json;charset=UTF-8",
-			bytes.NewReader(bs))
+			bytes.NewReader(bs),
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -193,8 +196,8 @@ func (idp *WeComInternalIdProvider) GetUserInfo(token *oauth2.Token) (*UserInfo,
 		if detailResp.Errcode != 0 {
 			return nil, fmt.Errorf("getuserdetail.Errcode = %d, getuserdetail.Errmsg = %s", detailResp.Errcode, detailResp.Errmsg)
 		}
-		userInfo.Username = userResp.UserName
-		userInfo.DisplayName = userResp.UserName
+		userInfo.Username = oauthUsernamePreferLogin("", userResp.UserId, detailResp.UserId, "", detailResp.Email)
+		userInfo.DisplayName = displayNameFromNickname(detailResp.Name, userResp.UserName, "", detailResp.Email, idStr)
 		userInfo.Email = strings.TrimSpace(detailResp.Email)
 		userInfo.AvatarUrl = strings.TrimSpace(detailResp.Avatar)
 		if phone, countryCode, ok := util.GetNormalizedPhone(strings.TrimSpace(detailResp.Mobile), "CN"); ok {
@@ -227,8 +230,8 @@ func (idp *WeComInternalIdProvider) GetUserInfo(token *oauth2.Token) (*UserInfo,
 		if infoResp.Errcode != 0 {
 			return nil, fmt.Errorf("userInfoResp.errcode = %d, userInfoResp.errmsg = %s", infoResp.Errcode, infoResp.Errmsg)
 		}
-		userInfo.Username = infoResp.Name
-		userInfo.DisplayName = infoResp.Name
+		userInfo.Username = oauthUsernamePreferLogin("", infoResp.UserId, "", "", infoResp.Email)
+		userInfo.DisplayName = displayNameFromNickname(infoResp.Name, "", "", infoResp.Email, idStr)
 		userInfo.Email = infoResp.Email
 		userInfo.AvatarUrl = infoResp.Avatar
 	}

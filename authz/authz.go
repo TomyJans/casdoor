@@ -21,10 +21,209 @@ import (
 	"github.com/casdoor/casdoor/conf"
 	"github.com/casdoor/casdoor/object"
 	"github.com/casdoor/casdoor/util"
-	stringadapter "github.com/qiangmzsx/string-adapter/v2"
 )
 
 var Enforcer *casbin.Enforcer
+
+// defaultApiRules lists the Casbin policy rules that Casdoor requires to function.
+// Rules are applied additively: rules already present in the database are left
+// untouched, so operator customisations survive restarts and version upgrades
+// still pick up any newly added entries here.
+//
+// NOTE: the former "p, app, *, *, *, *, *" wildcard is intentionally absent.
+// Per-organisation scoping for application credentials is enforced in IsAllowed,
+// so that Casbin rule was both redundant and dangerously misleading.
+var defaultApiRules = [][]string{
+	{"*", "*", "POST", "/api/mfa/push/send", "*", "*"},
+	{"*", "*", "GET", "/api/get-user-personal-info", "*", "*"},
+	{"*", "*", "GET", "/api/get-mcp-records", "*", "*"},
+	{"*", "*", "GET", "/api/get-my-mcp-servers", "*", "*"},
+	{"*", "*", "GET", "/api/get-my-sessions", "*", "*"},
+	{"*", "*", "POST", "/api/delete-my-session", "*", "*"},
+	{"*", "*", "GET", "/api/get-my-agent-connections", "*", "*"},
+	{"*", "*", "POST", "/api/revoke-my-agent-connection", "*", "*"},
+	{"*", "*", "GET", "/api/get-my-vault-credentials", "*", "*"},
+	{"*", "*", "POST", "/api/set-my-vault-credential-application", "*", "*"},
+	{"*", "*", "POST", "/api/delete-my-vault-credential", "*", "*"},
+	{"*", "*", "GET", "/api/get-vault-connect-info", "*", "*"},
+	{"*", "*", "GET", "/api/get-my-ciba-requests", "*", "*"},
+	{"*", "*", "*", "/api/ssf/stream", "*", "*"},
+	{"*", "*", "*", "/api/ssf/status", "*", "*"},
+	{"*", "*", "POST", "/api/ssf/verify", "*", "*"},
+	{"*", "*", "POST", "/api/ssf/receive/*", "*", "*"},
+	{"*", "*", "POST", "/api/authzen/access/v1/evaluation", "*", "*"},
+	{"*", "*", "POST", "/api/authzen/access/v1/evaluations", "*", "*"},
+	{"*", "*", "POST", "/api/authzen/access/v1/search/subject", "*", "*"},
+	{"*", "*", "POST", "/api/authzen/access/v1/search/resource", "*", "*"},
+	{"*", "*", "POST", "/api/authzen/access/v1/search/action", "*", "*"},
+	{"*", "*", "GET", "/api/get-agent-card", "*", "*"},
+	{"*", "*", "GET", "/api/get-agent-cards", "*", "*"},
+	{"*", "*", "POST", "/api/web-bot-auth/sign", "*", "*"},
+	{"*", "*", "GET", "/api/get-form-fill-sites", "*", "*"},
+	{"*", "*", "GET", "/api/get-form-fill-account", "*", "*"},
+	{"*", "*", "POST", "/api/save-form-fill-account", "*", "*"},
+	{"*", "*", "GET", "/api/get-privileged-access", "*", "*"},
+	{"*", "*", "POST", "/api/request-privileged-access", "*", "*"},
+	{"*", "*", "POST", "/api/approve-privileged-request", "*", "*"},
+	{"*", "*", "POST", "/api/reject-privileged-request", "*", "*"},
+	{"*", "*", "POST", "/api/cancel-privileged-request", "*", "*"},
+	{"*", "*", "POST", "/api/return-privileged-request", "*", "*"},
+	{"*", "*", "POST", "/api/reveal-privileged-password", "*", "*"},
+	{"*", "*", "GET", "/api/get-my-access-review-items", "*", "*"},
+	{"*", "*", "POST", "/api/decide-access-review-items", "*", "*"},
+	{"*", "*", "POST", "/api/device/enroll", "*", "*"},
+	{"*", "*", "POST", "/api/device/status", "*", "*"},
+	{"*", "*", "POST", "/api/device/report", "*", "*"},
+	{"*", "*", "GET", "/api/device/challenge", "*", "*"},
+	{"*", "*", "GET", "/api/get-device-enrollment", "*", "*"},
+	{"*", "*", "POST", "/api/approve-device-enrollment", "*", "*"},
+	{"*", "*", "GET", "/api/get-my-devices", "*", "*"},
+	{"*", "*", "GET", "/api/get-portal", "*", "*"},
+	{"*", "*", "POST", "/api/open-portal-entry", "*", "*"},
+	{"*", "*", "POST", "/api/set-portal-favorites", "*", "*"},
+	{"*", "*", "POST", "/api/delete-device", "*", "*"},
+	{"*", "*", "GET", "/api/export-own-data", "*", "*"},
+	{"*", "*", "POST", "/api/delete-own-account", "*", "*"},
+	{"*", "*", "GET", "/api/mfa/push/challenge", "*", "*"},
+	{"*", "*", "POST", "/api/mfa/push/answer", "*", "*"},
+	{"*", "*", "GET", "/api/mfa/step-up/methods", "*", "*"},
+	{"*", "*", "POST", "/api/mfa/step-up/send-code", "*", "*"},
+	{"*", "*", "POST", "/api/mfa/step-up/verify", "*", "*"},
+	{"*", "*", "POST", "/api/mfa/step-up/redeem", "*", "*"},
+	{"*", "*", "GET", "/api/get-step-up-records", "*", "*"},
+	{"*", "*", "GET", "/api/get-altcha-challenge", "*", "*"},
+	{"*", "*", "GET", "/.well-known/ssf-configuration", "*", "*"},
+	{"*", "*", "GET", "/.well-known/authzen-configuration", "*", "*"},
+	{"*", "*", "GET", "/.well-known/http-message-signatures-directory", "*", "*"},
+	{"*", "*", "GET", "/.well-known/oauth-protected-resource/api/mcp/orgs/:organization", "*", "*"},
+	{"*", "*", "GET", "/api/get-license", "*", "*"},
+	{"*", "*", "GET", "/api/login/cert", "*", "*"},
+	{"*", "*", "POST", "/api/cloud-signin", "*", "*"},
+	{"*", "*", "GET", "/api/get-cert-challenge", "*", "*"},
+	{"*", "*", "POST", "/api/get-plugin-challenge", "*", "*"},
+	{"*", "*", "GET", "/api/get-plugin-script", "*", "*"},
+	{"built-in", "*", "*", "*", "*", "*"},
+	{"app-dcr", "*", "*", "/api/login/oauth/*", "*", "*"},
+	{"app-dcr", "*", "*", "/api/get-oauth-token", "*", "*"},
+	{"app-dcr", "*", "*", "/api/userinfo", "*", "*"},
+	{"app-dcr", "*", "*", "/api/get-application", "*", "*"},
+	{"*", "*", "POST", "/api/signup", "*", "*"},
+	{"*", "*", "GET", "/api/get-email-and-phone", "*", "*"},
+	{"*", "*", "POST", "/api/login", "*", "*"},
+	{"*", "*", "GET", "/api/get-app-login", "*", "*"},
+	{"*", "*", "POST", "/api/logout", "*", "*"},
+	{"*", "*", "GET", "/api/logout", "*", "*"},
+	{"*", "*", "POST", "/api/sso-logout", "*", "*"},
+	{"*", "*", "GET", "/api/sso-logout", "*", "*"},
+	{"*", "*", "POST", "/api/callback", "*", "*"},
+	{"*", "*", "POST", "/api/device-auth", "*", "*"},
+	{"*", "*", "POST", "/api/cancel-device-auth", "*", "*"},
+	{"*", "*", "POST", "/api/device-auth-complete", "*", "*"},
+	{"*", "*", "GET", "/api/get-account", "*", "*"},
+	{"*", "*", "GET", "/api/userinfo", "*", "*"},
+	{"*", "*", "POST", "/api/userinfo", "*", "*"},
+	{"*", "*", "GET", "/api/user", "*", "*"},
+	{"*", "*", "GET", "/api/health", "*", "*"},
+	{"*", "*", "*", "/api/webhook", "*", "*"},
+	{"*", "*", "GET", "/api/get-qrcode", "*", "*"},
+	{"*", "*", "GET", "/api/get-webhook-event", "*", "*"},
+	{"*", "*", "GET", "/api/get-captcha-status", "*", "*"},
+	{"*", "*", "*", "/api/login/oauth", "*", "*"},
+	{"*", "*", "*", "/api/oauth/register", "*", "*"},
+	{"*", "*", "GET", "/api/get-application", "*", "*"},
+	{"*", "*", "GET", "/api/get-organization-applications", "*", "*"},
+	{"*", "*", "GET", "/api/get-user", "*", "*"},
+	{"*", "*", "GET", "/api/get-user-application", "*", "*"},
+	{"*", "*", "POST", "/api/upload-users", "*", "*"},
+	{"*", "*", "GET", "/api/get-resources", "*", "*"},
+	{"*", "*", "GET", "/api/get-records", "*", "*"},
+	{"*", "*", "GET", "/api/get-product", "*", "*"},
+	{"*", "*", "GET", "/api/get-products", "*", "*"},
+	{"*", "*", "POST", "/api/buy-product", "*", "*"},
+	{"*", "*", "GET", "/api/get-order", "*", "*"},
+	{"*", "*", "GET", "/api/get-orders", "*", "*"},
+	{"*", "*", "GET", "/api/get-user-orders", "*", "*"},
+	{"*", "*", "GET", "/api/get-payment", "*", "*"},
+	{"*", "*", "POST", "/api/invoice-payment", "*", "*"},
+	{"*", "*", "POST", "/api/notify-payment", "*", "*"},
+	{"*", "*", "POST", "/api/place-order", "*", "*"},
+	{"*", "*", "POST", "/api/cancel-order", "*", "*"},
+	{"*", "*", "POST", "/api/pay-order", "*", "*"},
+	{"*", "*", "POST", "/api/validate-coupon", "*", "*"},
+	{"*", "*", "POST", "/api/unlink", "*", "*"},
+	{"*", "*", "POST", "/api/set-password", "*", "*"},
+	{"*", "*", "GET", "/api/get-init-admin-status", "*", "*"},
+	{"*", "*", "POST", "/api/init-admin-password", "*", "*"},
+	{"*", "*", "POST", "/api/send-verification-code", "*", "*"},
+	{"*", "*", "GET", "/api/get-captcha", "*", "*"},
+	{"*", "*", "POST", "/api/verify-captcha", "*", "*"},
+	{"*", "*", "POST", "/api/verify-code", "*", "*"},
+	{"*", "*", "POST", "/api/v1/traces", "*", "*"},
+	{"*", "*", "POST", "/api/v1/metrics", "*", "*"},
+	{"*", "*", "POST", "/api/v1/logs", "*", "*"},
+	{"*", "*", "POST", "/api/reset-email-or-phone", "*", "*"},
+	{"*", "*", "GET", "/api/check-user-merge", "*", "*"},
+	{"*", "*", "POST", "/api/merge-user", "*", "*"},
+	{"*", "*", "POST", "/api/upload-resource", "*", "*"},
+	{"*", "*", "GET", "/.well-known/openid-configuration", "*", "*"},
+	{"*", "*", "GET", "/.well-known/oauth-authorization-server", "*", "*"},
+	{"*", "*", "GET", "/.well-known/oauth-protected-resource", "*", "*"},
+	{"*", "*", "GET", "/.well-known/webfinger", "*", "*"},
+	{"*", "*", "*", "/.well-known/jwks", "*", "*"},
+	{"*", "*", "GET", "/.well-known/:application/openid-configuration", "*", "*"},
+	{"*", "*", "GET", "/.well-known/:application/oauth-authorization-server", "*", "*"},
+	{"*", "*", "GET", "/.well-known/:application/oauth-protected-resource", "*", "*"},
+	{"*", "*", "GET", "/.well-known/oauth-protected-resource/api/server/:owner/:name", "*", "*"},
+	{"*", "*", "GET", "/.well-known/:application/webfinger", "*", "*"},
+	{"*", "*", "GET", "/orgs/:organization/.well-known/openid-configuration", "*", "*"},
+	{"*", "*", "GET", "/orgs/:organization/.well-known/oauth-authorization-server", "*", "*"},
+	{"*", "*", "GET", "/.well-known/openid-configuration/orgs/:organization", "*", "*"},
+	{"*", "*", "GET", "/.well-known/oauth-authorization-server/orgs/:organization", "*", "*"},
+	{"*", "*", "*", "/.well-known/:application/jwks", "*", "*"},
+	{"*", "*", "GET", "/api/get-saml-login", "*", "*"},
+	{"*", "*", "POST", "/api/acs", "*", "*"},
+	{"*", "*", "GET", "/api/saml/metadata", "*", "*"},
+	{"*", "*", "*", "/api/saml/redirect", "*", "*"},
+	{"*", "*", "*", "/api/saml/logout", "*", "*"},
+	{"*", "*", "*", "/cas", "*", "*"},
+	{"*", "*", "*", "/scim", "*", "*"},
+	{"*", "*", "*", "/api/webauthn", "*", "*"},
+	{"*", "*", "GET", "/api/get-release", "*", "*"},
+	{"*", "*", "GET", "/api/get-default-application", "*", "*"},
+	{"*", "*", "GET", "/api/get-prometheus-info", "*", "*"},
+	{"*", "*", "*", "/api/metrics", "*", "*"},
+	{"*", "*", "GET", "/api/get-pricing", "*", "*"},
+	{"*", "*", "GET", "/api/get-plan", "*", "*"},
+	{"*", "*", "GET", "/api/get-subscriptions", "*", "*"},
+	{"*", "*", "GET", "/api/get-subscription", "*", "*"},
+	{"*", "*", "POST", "/api/set-subscription-auto-renew", "*", "*"},
+	{"*", "*", "GET", "/api/get-transactions", "*", "*"},
+	{"*", "*", "GET", "/api/get-transaction", "*", "*"},
+	{"*", "*", "GET", "/api/get-provider", "*", "*"},
+	{"*", "*", "GET", "/api/get-organization-names", "*", "*"},
+	{"*", "*", "GET", "/api/get-organizations", "*", "*"},
+	{"*", "*", "GET", "/api/get-all-objects", "*", "*"},
+	{"*", "*", "GET", "/api/get-all-actions", "*", "*"},
+	{"*", "*", "GET", "/api/get-all-roles", "*", "*"},
+	{"*", "*", "GET", "/api/get-invitation-info", "*", "*"},
+	{"*", "*", "GET", "/api/faceid-signin-begin", "*", "*"},
+	{"*", "*", "GET", "/api/kerberos-login", "*", "*"},
+	{"*", "*", "POST", "/api/grant-consent", "*", "*"},
+	{"*", "*", "POST", "/api/revoke-consent", "*", "*"},
+}
+
+// obsoleteApiRules lists rules that must be removed from the database if present.
+// These were previously seeded as defaults but are now either replaced by
+// code-level enforcement or were incorrectly over-permissive.
+var obsoleteApiRules = [][]string{
+	// Superseded by org-scoped enforcement in IsAllowed; keeping this in the
+	// DB gives a false impression that app credentials are unrestricted.
+	{"app", "*", "*", "*", "*", "*"},
+	// These API routes were removed upstream. Remove their previously seeded
+	// public rules from existing databases during the next initialization.
+	{"*", "*", "GET", "/api/run-casbin-command", "*", "*"},
+	{"*", "*", "POST", "/api/refresh-engines", "*", "*"},
+}
 
 func InitApi() {
 	e, err := object.GetInitializedEnforcer(util.GetId("built-in", "api-enforcer-built-in"))
@@ -33,207 +232,46 @@ func InitApi() {
 	}
 
 	Enforcer = e.Enforcer
-	Enforcer.ClearPolicy()
+	// GetInitializedEnforcer already loaded rules from the DB into memory.
+	// We use an additive strategy: only insert rules that are not yet present,
+	// so that operator customisations survive restarts and new default rules
+	// introduced in upgrades are still picked up automatically.
 
-	// if len(Enforcer.GetPolicy()) == 0 {
-	if true {
-		ruleText := `
-p, built-in, *, *, *, *, *
-p, app-dcr, *, *, /api/login/oauth/*, *, *
-p, app-dcr, *, *, /api/get-oauth-token, *, *
-p, app-dcr, *, *, /api/userinfo, *, *
-p, app-dcr, *, *, /api/get-application, *, *
-p, *, *, POST, /api/signup, *, *
-p, *, *, GET, /api/get-email-and-phone, *, *
-p, *, *, POST, /api/login, *, *
-p, *, *, GET, /api/get-app-login, *, *
-p, *, *, POST, /api/logout, *, *
-p, *, *, GET, /api/logout, *, *
-p, *, *, POST, /api/sso-logout, *, *
-p, *, *, GET, /api/sso-logout, *, *
-p, *, *, POST, /api/callback, *, *
-p, *, *, POST, /api/device-auth, *, *
-p, *, *, POST, /api/cancel-device-auth, *, *
-p, *, *, POST, /api/device-auth-complete, *, *
-p, *, *, GET, /api/get-account, *, *
-p, *, *, GET, /api/userinfo, *, *
-p, *, *, POST, /api/userinfo, *, *
-p, *, *, GET, /api/user, *, *
-p, *, *, GET, /api/health, *, *
-p, *, *, *, /api/webhook, *, *
-p, *, *, GET, /api/get-qrcode, *, *
-p, *, *, GET, /api/get-webhook-event, *, *
-p, *, *, GET, /api/get-captcha-status, *, *
-p, *, *, *, /api/login/oauth, *, *
-p, *, *, *, /api/oauth/register, *, *
-p, *, *, GET, /api/get-application, *, *
-p, *, *, GET, /api/get-organization-applications, *, *
-p, *, *, GET, /api/get-user, *, *
-p, *, *, GET, /api/get-user-application, *, *
-p, *, *, POST, /api/upload-users, *, *
-p, *, *, GET, /api/get-resources, *, *
-p, *, *, GET, /api/get-records, *, *
-p, *, *, GET, /api/get-product, *, *
-p, *, *, GET, /api/get-products, *, *
-p, *, *, POST, /api/buy-product, *, *
-p, *, *, GET, /api/get-order, *, *
-p, *, *, GET, /api/get-orders, *, *
-p, *, *, GET, /api/get-user-orders, *, *
-p, *, *, GET, /api/get-payment, *, *
-p, *, *, POST, /api/invoice-payment, *, *
-p, *, *, POST, /api/notify-payment, *, *
-p, *, *, POST, /api/place-order, *, *
-p, *, *, POST, /api/cancel-order, *, *
-p, *, *, POST, /api/pay-order, *, *
-p, *, *, POST, /api/validate-coupon, *, *
-p, *, *, POST, /api/unlink, *, *
-p, *, *, POST, /api/set-password, *, *
-p, *, *, GET, /api/get-init-admin-status, *, *
-p, *, *, POST, /api/init-admin-password, *, *
-p, *, *, POST, /api/send-verification-code, *, *
-p, *, *, POST, /api/mfa/push/send, *, *
-p, *, *, GET, /api/get-user-personal-info, *, *
-p, *, *, GET, /api/get-mcp-records, *, *
-p, *, *, GET, /api/get-my-mcp-servers, *, *
-p, *, *, GET, /api/get-my-sessions, *, *
-p, *, *, POST, /api/delete-my-session, *, *
-p, *, *, GET, /api/get-my-agent-connections, *, *
-p, *, *, POST, /api/revoke-my-agent-connection, *, *
-p, *, *, GET, /api/get-my-vault-credentials, *, *
-p, *, *, POST, /api/set-my-vault-credential-application, *, *
-p, *, *, POST, /api/delete-my-vault-credential, *, *
-p, *, *, GET, /api/get-vault-connect-info, *, *
-p, *, *, GET, /api/get-my-ciba-requests, *, *
-p, *, *, *, /api/ssf/stream, *, *
-p, *, *, *, /api/ssf/status, *, *
-p, *, *, POST, /api/ssf/verify, *, *
-p, *, *, POST, /api/ssf/receive/*, *, *
-p, *, *, POST, /api/authzen/access/v1/evaluation, *, *
-p, *, *, POST, /api/authzen/access/v1/evaluations, *, *
-p, *, *, POST, /api/authzen/access/v1/search/subject, *, *
-p, *, *, POST, /api/authzen/access/v1/search/resource, *, *
-p, *, *, POST, /api/authzen/access/v1/search/action, *, *
-p, *, *, GET, /api/get-agent-card, *, *
-p, *, *, GET, /api/get-agent-cards, *, *
-p, *, *, POST, /api/web-bot-auth/sign, *, *
-p, *, *, GET, /api/get-form-fill-sites, *, *
-p, *, *, GET, /api/get-form-fill-account, *, *
-p, *, *, POST, /api/save-form-fill-account, *, *
-p, *, *, GET, /api/get-privileged-access, *, *
-p, *, *, POST, /api/request-privileged-access, *, *
-p, *, *, POST, /api/approve-privileged-request, *, *
-p, *, *, POST, /api/reject-privileged-request, *, *
-p, *, *, POST, /api/cancel-privileged-request, *, *
-p, *, *, POST, /api/return-privileged-request, *, *
-p, *, *, POST, /api/reveal-privileged-password, *, *
-p, *, *, GET, /api/get-my-access-review-items, *, *
-p, *, *, POST, /api/decide-access-review-items, *, *
-p, *, *, POST, /api/device/enroll, *, *
-p, *, *, POST, /api/device/status, *, *
-p, *, *, POST, /api/device/report, *, *
-p, *, *, GET, /api/device/challenge, *, *
-p, *, *, GET, /api/get-device-enrollment, *, *
-p, *, *, POST, /api/approve-device-enrollment, *, *
-p, *, *, GET, /api/get-my-devices, *, *
-p, *, *, GET, /api/get-portal, *, *
-p, *, *, POST, /api/open-portal-entry, *, *
-p, *, *, POST, /api/set-portal-favorites, *, *
-p, *, *, POST, /api/delete-device, *, *
-p, *, *, GET, /api/export-own-data, *, *
-p, *, *, POST, /api/delete-own-account, *, *
-p, *, *, GET, /api/mfa/push/challenge, *, *
-p, *, *, POST, /api/mfa/push/answer, *, *
-p, *, *, GET, /api/mfa/step-up/methods, *, *
-p, *, *, POST, /api/mfa/step-up/send-code, *, *
-p, *, *, POST, /api/mfa/step-up/verify, *, *
-p, *, *, POST, /api/mfa/step-up/redeem, *, *
-p, *, *, GET, /api/get-step-up-records, *, *
-p, *, *, GET, /api/get-captcha, *, *
-p, *, *, GET, /api/get-altcha-challenge, *, *
-p, *, *, POST, /api/verify-captcha, *, *
-p, *, *, POST, /api/verify-code, *, *
-p, *, *, POST, /api/v1/traces, *, *
-p, *, *, POST, /api/v1/metrics, *, *
-p, *, *, POST, /api/v1/logs, *, *
-p, *, *, POST, /api/reset-email-or-phone, *, *
-p, *, *, GET, /api/check-user-merge, *, *
-p, *, *, POST, /api/merge-user, *, *
-p, *, *, POST, /api/upload-resource, *, *
-p, *, *, GET, /.well-known/openid-configuration, *, *
-p, *, *, GET, /.well-known/oauth-authorization-server, *, *
-p, *, *, GET, /.well-known/oauth-protected-resource, *, *
-p, *, *, GET, /.well-known/webfinger, *, *
-p, *, *, GET, /.well-known/ssf-configuration, *, *
-p, *, *, GET, /.well-known/authzen-configuration, *, *
-p, *, *, GET, /.well-known/http-message-signatures-directory, *, *
-p, *, *, *, /.well-known/jwks, *, *
-p, *, *, GET, /.well-known/:application/openid-configuration, *, *
-p, *, *, GET, /.well-known/:application/oauth-authorization-server, *, *
-p, *, *, GET, /.well-known/:application/oauth-protected-resource, *, *
-p, *, *, GET, /.well-known/oauth-protected-resource/api/server/:owner/:name, *, *
-p, *, *, GET, /.well-known/oauth-protected-resource/api/mcp/orgs/:organization, *, *
-p, *, *, GET, /.well-known/:application/webfinger, *, *
-p, *, *, GET, /orgs/:organization/.well-known/openid-configuration, *, *
-p, *, *, GET, /orgs/:organization/.well-known/oauth-authorization-server, *, *
-p, *, *, GET, /.well-known/openid-configuration/orgs/:organization, *, *
-p, *, *, GET, /.well-known/oauth-authorization-server/orgs/:organization, *, *
-p, *, *, *, /.well-known/:application/jwks, *, *
-p, *, *, GET, /api/get-saml-login, *, *
-p, *, *, POST, /api/acs, *, *
-p, *, *, GET, /api/saml/metadata, *, *
-p, *, *, *, /api/saml/redirect, *, *
-p, *, *, *, /api/saml/logout, *, *
-p, *, *, *, /cas, *, *
-p, *, *, *, /scim, *, *
-p, *, *, *, /api/webauthn, *, *
-p, *, *, GET, /api/get-release, *, *
-p, *, *, GET, /api/get-default-application, *, *
-p, *, *, GET, /api/get-prometheus-info, *, *
-p, *, *, *, /api/metrics, *, *
-p, *, *, GET, /api/get-pricing, *, *
-p, *, *, GET, /api/get-plan, *, *
-p, *, *, GET, /api/get-subscriptions, *, *
-p, *, *, GET, /api/get-subscription, *, *
-p, *, *, POST, /api/set-subscription-auto-renew, *, *
-p, *, *, GET, /api/get-transactions, *, *
-p, *, *, GET, /api/get-transaction, *, *
-p, *, *, GET, /api/get-provider, *, *
-p, *, *, GET, /api/get-organization-names, *, *
-p, *, *, GET, /api/get-organizations, *, *
-p, *, *, GET, /api/get-all-objects, *, *
-p, *, *, GET, /api/get-all-actions, *, *
-p, *, *, GET, /api/get-all-roles, *, *
-p, *, *, GET, /api/get-invitation-info, *, *
-p, *, *, GET, /api/get-license, *, *
-p, *, *, GET, /api/faceid-signin-begin, *, *
-p, *, *, GET, /api/login/cert, *, *
-p, *, *, POST, /api/cloud-signin, *, *
-p, *, *, GET, /api/get-cert-challenge, *, *
-p, *, *, POST, /api/get-plugin-challenge, *, *
-p, *, *, GET, /api/get-plugin-script, *, *
-p, *, *, GET, /api/kerberos-login, *, *
-p, *, *, POST, /api/grant-consent, *, *
-p, *, *, POST, /api/revoke-consent, *, *
-`
-
-		sa := stringadapter.NewAdapter(ruleText)
-		// load all rules from string adapter to enforcer's memory
-		err = sa.LoadPolicy(Enforcer.GetModel())
-		if err != nil {
-			panic(err)
+	// 1. Remove rules that have been superseded or were incorrectly permissive.
+	for _, rule := range obsoleteApiRules {
+		params := make([]interface{}, len(rule))
+		for i, v := range rule {
+			params[i] = v
 		}
+		if Enforcer.HasPolicy(params...) {
+			if _, err = Enforcer.RemovePolicy(params...); err != nil {
+				panic(err)
+			}
+		}
+	}
 
-		// save all rules from enforcer's memory to Xorm adapter (DB)
-		// same as:
-		// a.SavePolicy(Enforcer.GetModel())
-		err = Enforcer.SavePolicy()
-		if err != nil {
+	// 2. Add any default rules that are missing from the DB.
+	var missing [][]string
+	for _, rule := range defaultApiRules {
+		params := make([]interface{}, len(rule))
+		for i, v := range rule {
+			params[i] = v
+		}
+		if !Enforcer.HasPolicy(params...) {
+			missing = append(missing, rule)
+		}
+	}
+	if len(missing) > 0 {
+		if _, err = Enforcer.AddPolicies(missing); err != nil {
 			panic(err)
 		}
 	}
+
+	if err = Enforcer.SavePolicy(); err != nil {
+		panic(err)
+	}
 }
 
-// IsAllowed tells whether the subject may make the request, getQuery reads its query params for the "API" permissions scoped by them
 func IsAllowed(subOwner string, subName string, method string, urlPath string, objOwner string, objName string, extraInfo map[string]interface{}, getQuery func(string) string) (bool, error) {
 	if urlPath == "/api/mcp" {
 		// every MCP request needs a credential, so that MCP clients start the OAuth flow when they connect

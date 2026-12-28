@@ -47,8 +47,8 @@ func SetCustomFooterGetter(getter func() bool) {
 	getAllowCustomFooter = getter
 }
 
-func SetShowCloudPromotion(show bool) {
-	showCloudPromotion.Store(show)
+func SetHideCloudPromotion(hide bool) {
+	showCloudPromotion.Store(!hide)
 }
 
 // hasDefaultEmailProvider mirrors whether the global setting names a default Email provider
@@ -154,8 +154,7 @@ func GetWebConfig() *WebConfig {
 	// while the demo sites keep it in every edition
 	// an on-premise license was sold by contract, its console does not offer the higher editions; the demo sites always do
 	// and a self-hosted community edition does not offer them until a global admin turns on the promotion
-	config.HideUpgrades = !config.ThemeShowcase &&
-		((getHideUpgrades != nil && getHideUpgrades()) || (config.Edition == "Community" && !showCloudPromotion.Load()))
+	config.HideUpgrades = !showCloudPromotion.Load() || (!config.ThemeShowcase && getHideUpgrades != nil && getHideUpgrades())
 
 	// a hosted instance changes its plan in the console of Casdoor Cloud, the demo sites show the editions' prices
 	if !config.ThemeShowcase && getUpgradeUrl != nil {
@@ -168,7 +167,7 @@ func GetWebConfig() *WebConfig {
 	config.CustomHtmlAllowedTags = GetCustomHtmlAllowedTags()
 	config.HasDefaultEmailProvider = hasDefaultEmailProvider.Load()
 
-	config.ShowCloudPromotion = config.ThemeShowcase || (showCloudPromotion.Load() && config.Edition == "Community")
+	config.ShowCloudPromotion = showCloudPromotion.Load()
 
 	return config
 }

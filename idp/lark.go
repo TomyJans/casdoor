@@ -72,6 +72,7 @@ type LarkUserData struct {
 	ExpiresIn       int    `json:"expires_in"`
 	RefreshToken    string `json:"refresh_token"`
 	Name            string `json:"name"`
+	EnName          string `json:"en_name"`
 	AvatarUrl       string `json:"avatar_url"`
 	OpenId          string `json:"open_id"`
 	UnionId         string `json:"union_id"`
@@ -173,15 +174,6 @@ func (idp *LarkIdProvider) GetUserInfo(token *oauth2.Token) (*UserInfo, error) {
 		email = data.EnterpriseEmail
 	}
 
-	// Use fallback mechanism for username: UserId -> UnionId -> OpenId
-	username := data.UserId
-	if username == "" {
-		username = data.UnionId
-	}
-	if username == "" {
-		username = data.OpenId
-	}
-
 	var phoneNumber string
 	var countryCode string
 	if len(data.Mobile) != 0 {
@@ -193,10 +185,12 @@ func (idp *LarkIdProvider) GetUserInfo(token *oauth2.Token) (*UserInfo, error) {
 		phoneNumber = fmt.Sprintf("%d", phoneNumberParsed.GetNationalNumber())
 	}
 
+	idStr := oauthStableID(data.UserId, data.UnionId, data.OpenId, "", email)
 	userInfo := UserInfo{
-		Id:          data.OpenId,
-		DisplayName: data.Name,
-		Username:    username,
+		Id:          idStr,
+		DisplayName: displayNameFromNickname(data.Name, data.EnName, "", email, idStr),
+		Username:    oauthUsernamePreferLogin("", data.UserId, data.UnionId, data.OpenId, email),
+		UnionId:     data.UnionId,
 		Email:       email,
 		// enterprise directory email
 		EmailVerified: email != "",

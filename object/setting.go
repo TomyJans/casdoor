@@ -48,9 +48,8 @@ type Setting struct {
 	// applies to the organizations that do not set their own record retention days, 0 keeps the records forever
 	RecordRetentionDays int `json:"recordRetentionDays"`
 
-	// shows the console's admins the links to Casdoor Cloud and the offers of the higher editions, off by default
-	// for a self-hosted community edition; the demo sites always show them
-	ShowCloudPromotion bool `json:"showCloudPromotion"`
+	// Keep the fork's stored preference and hidden default across upgrades.
+	HideCloudPromotion bool `xorm:"default true" json:"hideCloudPromotion"`
 
 	// a global (admin-owned) Email provider used by the applications that do not list an Email provider of their own
 	DefaultEmailProvider string `xorm:"varchar(100)" json:"defaultEmailProvider"`
@@ -229,7 +228,7 @@ func (setting *Setting) apply() {
 	// at most half of the idle limit of a proxy in between (Pgpool client_idle_limit), so a request never picks a connection the proxy has closed
 	ormer.Engine.DB().DB.SetConnMaxIdleTime(time.Duration(setting.DbConnMaxIdleTime) * time.Second)
 
-	conf.SetShowCloudPromotion(setting.ShowCloudPromotion)
+	conf.SetHideCloudPromotion(setting.HideCloudPromotion)
 	conf.SetHasDefaultEmailProvider(setting.DefaultEmailProvider != "")
 	conf.SetCustomHtmlAllowed(setting.CustomHtmlAllowedTags, setting.CustomHtmlAllowedUrls)
 	dcrDefaultOrganization.Store(setting.DcrDefaultOrganization)
@@ -277,10 +276,11 @@ func initBuiltInSetting() *Setting {
 
 	currentTime := util.GetCurrentTime()
 	setting = &Setting{
-		Owner:       settingOwner,
-		Name:        settingName,
-		CreatedTime: currentTime,
-		UpdatedTime: currentTime,
+		Owner:              settingOwner,
+		Name:               settingName,
+		CreatedTime:        currentTime,
+		UpdatedTime:        currentTime,
+		HideCloudPromotion: true,
 	}
 	_, err = ormer.Engine.Insert(setting)
 	if err != nil {

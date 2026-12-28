@@ -166,53 +166,57 @@ func (idp *DingTalkIdProvider) GetUserInfo(token *oauth2.Token) (*UserInfo, erro
 		return nil, err
 	}
 
-	userInfo := UserInfo{
-		Id:            dtUserInfo.OpenId,
-		Username:      dtUserInfo.Nick,
-		DisplayName:   dtUserInfo.Nick,
-		UnionId:       dtUserInfo.UnionId,
-		Email:         dtUserInfo.Email,
-		EmailVerified: dtUserInfo.Email != "",
-		Phone:         dtUserInfo.Mobile,
-		PhoneVerified: dtUserInfo.Mobile != "",
-		CountryCode:   countryCode,
-		AvatarUrl:     dtUserInfo.AvatarUrl,
-	}
-
 	corpAccessToken, err := idp.getInnerAppAccessToken()
 	if err != nil {
 		return nil, err
 	}
 
-	userId, err := idp.getUserId(userInfo.UnionId, corpAccessToken)
+	corpUserId, err := idp.getUserId(dtUserInfo.UnionId, corpAccessToken)
 	if err != nil {
 		return nil, err
 	}
 
-	userDetail, err := idp.getUserCorpInfo(userId, corpAccessToken)
+	userDetail, err := idp.getUserCorpInfo(corpUserId, corpAccessToken)
+	email := dtUserInfo.Email
+	emailVerified := email != ""
+	unionId := dtUserInfo.UnionId
+	var extra map[string]string
 	if err == nil {
 		if userDetail.Mobile != "" {
-			userInfo.Phone = userDetail.Mobile
+			dtUserInfo.Mobile = userDetail.Mobile
 		}
-
-		// The enterprise mailbox is assigned by the org admin, the address book email may be any address
 		if userDetail.OrgEmail != "" {
-			userInfo.Email = userDetail.OrgEmail
-			userInfo.EmailVerified = true
+			email = userDetail.OrgEmail
+			emailVerified = true
 		} else if userDetail.Email != "" {
-			userInfo.Email = userDetail.Email
-			userInfo.EmailVerified = strings.EqualFold(userDetail.Email, dtUserInfo.Email)
+			email = userDetail.Email
+			emailVerified = strings.EqualFold(email, dtUserInfo.Email)
 		}
-
 		if userDetail.UnionId != "" {
-			userInfo.Username = userDetail.UnionId
+			unionId = userDetail.UnionId
 		}
-
 		if userDetail.Title != "" {
-			userInfo.Extra = map[string]string{
+			extra = map[string]string{
 				"title": userDetail.Title,
 			}
 		}
+	}
+
+	idStr := oauthStableID(corpUserId, unionId, dtUserInfo.OpenId, "", email)
+	usernameStr := oauthUsernamePreferLogin("", corpUserId, unionId, dtUserInfo.OpenId, email)
+
+	userInfo := UserInfo{
+		Id:            idStr,
+		Username:      usernameStr,
+		DisplayName:   displayNameFromNickname(dtUserInfo.Nick, "", "", email, idStr),
+		UnionId:       unionId,
+		Email:         email,
+		EmailVerified: emailVerified,
+		Phone:         dtUserInfo.Mobile,
+		PhoneVerified: dtUserInfo.Mobile != "",
+		CountryCode:   countryCode,
+		AvatarUrl:     dtUserInfo.AvatarUrl,
+		Extra:         extra,
 	}
 
 	return &userInfo, nil
@@ -306,9 +310,9 @@ func (idp *DingTalkIdProvider) getUserId(unionId string, accessToken string) (st
 }
 
 type DingTalkUserDetail struct {
+	OrgEmail string `json:"org_email"`
 	Mobile   string `json:"mobile"`
 	Email    string `json:"email"`
-	OrgEmail string `json:"org_email"`
 	UnionId  string `json:"unionid"`
 	Title    string `json:"title"`
 }
