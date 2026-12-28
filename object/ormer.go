@@ -16,6 +16,7 @@ package object
 
 import (
 	"database/sql"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -31,7 +32,7 @@ import (
 	"github.com/casdoor/casdoor/util"
 	xormadapter "github.com/casdoor/xorm-adapter/v3"
 
-	_ "github.com/go-sql-driver/mysql"  // db = mysql
+	"github.com/go-sql-driver/mysql"    // db = mysql
 	_ "github.com/lib/pq"               // db = postgres
 	_ "github.com/microsoft/go-mssqldb" // db = mssql
 	"github.com/xorm-io/xorm"
@@ -755,18 +756,23 @@ func (a *Ormer) addMissingUserColumns() error {
 	if err := a.Engine.DB().QueryRow("SELECT @@SESSION.innodb_strict_mode").Scan(&strictMode); err != nil {
 		return err
 	}
-	if _, err := a.Engine.Exec("SET SESSION innodb_strict_mode = 0"); err != nil {
-		return err
-	}
-	defer func() {
-		value := 0
-		if strictMode {
-			value = 1
+	_, err := a.Engine.Exec("SET SESSION innodb_strict_mode = 0")
+	if err != nil {
+		var mysqlErr *mysql.MySQLError
+		if !errors.As(err, &mysqlErr) || mysqlErr.Number != 1227 {
+			return err
 		}
-		_, _ = a.Engine.Exec(fmt.Sprintf("SET SESSION innodb_strict_mode = %d", value))
-	}()
+	} else {
+		defer func() {
+			value := 0
+			if strictMode {
+				value = 1
+			}
+			_, _ = a.Engine.Exec(fmt.Sprintf("SET SESSION innodb_strict_mode = %d", value))
+		}()
+	}
 
-	_, err := a.Engine.Exec(fmt.Sprintf("ALTER TABLE %s %s", a.Engine.Quote(a.Engine.TableName(new(User), true)), strings.Join(missing, ", ")))
+	_, err = a.Engine.Exec(fmt.Sprintf("ALTER TABLE %s %s", a.Engine.Quote(a.Engine.TableName(new(User), true)), strings.Join(missing, ", ")))
 	return err
 }
 
