@@ -86,8 +86,8 @@ type User struct {
 	EmailVerified        bool       `json:"emailVerified"`
 	Phone                string     `xorm:"varchar(100) index" json:"phone"`
 	PhoneVerified        bool       `json:"phoneVerified"`
-	LegacyEmail          string     `xorm:"varchar(100)" json:"-"`
-	LegacyPhone          string     `xorm:"varchar(100)" json:"-"`
+	LegacyEmail          string     `xorm:"text" json:"-"`
+	LegacyPhone          string     `xorm:"text" json:"-"`
 	CountryCode          string     `xorm:"varchar(6)" json:"countryCode"`
 	Region               string     `xorm:"varchar(100)" json:"region"`
 	Location             string     `xorm:"varchar(100)" json:"location"`

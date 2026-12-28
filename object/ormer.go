@@ -375,6 +375,14 @@ func (a *Ormer) createTable() {
 		panic(err)
 	}
 
+	// Existing MySQL user tables can exceed InnoDB's inline row-size limit after
+	// legacy columns were added. Add the new nullable columns with strict mode
+	// disabled for this session so MySQL can keep the existing table layout.
+	err = a.addMissingUserColumns()
+	if err != nil {
+		panic(err)
+	}
+
 	err = a.sync(new(User))
 	if err != nil {
 		panic(err)
@@ -713,6 +721,53 @@ func getTextTypeRank(sqlType string) int {
 		return 5
 	}
 	return 0
+}
+
+func (a *Ormer) addMissingUserColumns() error {
+	if a.driverName != "mysql" {
+		return nil
+	}
+
+	columns := []struct {
+		name string
+		ddl  string
+	}{
+		{name: "legacy_email", ddl: "TEXT NULL"},
+		{name: "legacy_phone", ddl: "TEXT NULL"},
+		{name: "pending_approval", ddl: "TINYINT(1) NULL"},
+	}
+
+	missing := make([]string, 0, len(columns))
+	for _, column := range columns {
+		isMissing, err := a.isColumnMissing(new(User), column.name)
+		if err != nil {
+			return err
+		}
+		if isMissing {
+			missing = append(missing, fmt.Sprintf("ADD COLUMN %s %s", a.Engine.Quote(column.name), column.ddl))
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+
+	var strictMode bool
+	if err := a.Engine.DB().QueryRow("SELECT @@SESSION.innodb_strict_mode").Scan(&strictMode); err != nil {
+		return err
+	}
+	if _, err := a.Engine.Exec("SET SESSION innodb_strict_mode = 0"); err != nil {
+		return err
+	}
+	defer func() {
+		value := 0
+		if strictMode {
+			value = 1
+		}
+		_, _ = a.Engine.Exec(fmt.Sprintf("SET SESSION innodb_strict_mode = %d", value))
+	}()
+
+	_, err := a.Engine.Exec(fmt.Sprintf("ALTER TABLE %s %s", a.Engine.Quote(a.Engine.TableName(new(User), true)), strings.Join(missing, ", ")))
+	return err
 }
 
 // isColumnMissing reports whether the table of the bean exists but doesn't have the column yet
