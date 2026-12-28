@@ -40,6 +40,7 @@ func TestMergeUserTransfersLoginIdentities(t *testing.T) {
 				t.Fatal(err)
 			}
 			engine.SetMapper(names.GonicMapper{})
+			engine.SetMaxOpenConns(1)
 			previousOrmer, previousEnforcer := ormer, userEnforcer
 			ormer = &Ormer{Engine: engine}
 			t.Cleanup(func() {
@@ -66,7 +67,7 @@ m = g(r.sub, p.sub) && r.obj == p.obj && r.act == p.act`)
 				t.Fatal(err)
 			}
 			userEnforcer = NewUserGroupEnforcer(enforcer)
-			if err := engine.Sync2(new(User), new(Organization), new(ThirdPartyLink), new(PasswordHistory), new(Token), new(Session), new(Syncer), new(VaultCredential)); err != nil {
+			if err := engine.Sync2(new(User), new(Organization), new(ThirdPartyLink), new(PasswordHistory), new(Token), new(Session), new(Syncer), new(VaultCredential), new(Record), new(SsfStream)); err != nil {
 				t.Fatal(err)
 			}
 			org := &Organization{Owner: "admin", Name: "merge-org", EnableSoftDeletion: scenario.softDelete}
