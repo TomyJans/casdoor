@@ -215,11 +215,15 @@ func getUserByNationalPhone(organization string, phone string) (*User, error) {
 // GetUserByFieldsForSharedApp looks up a user for a shared application login.
 // If the application is shared and the user is not found in the given organization,
 // it searches all organizations that have this app as their default application.
+// For a non-shared application, it searches the external users and groups of the application.
 // Returns the User directly to avoid a redundant lookup in the caller.
 func GetUserByFieldsForSharedApp(application *Application, organization string, field string) (*User, error) {
 	user, err := GetUserByFields(organization, field)
-	if err != nil || user != nil || application == nil || !application.IsShared {
+	if err != nil || user != nil || application == nil {
 		return user, err
+	}
+	if !application.IsShared {
+		return getExternalUserByFields(application, field)
 	}
 
 	var orgs []*Organization
@@ -244,7 +248,50 @@ func GetUserByFieldsForSharedApp(application *Application, organization string, 
 	return nil, nil
 }
 
+// getExternalUserByFields looks up a user of another organization that the application lets sign in.
+// "organization/username" names the organization, otherwise the organizations of the external users
+// and groups are searched, and a name matching users in more than one of them finds no user.
+func getExternalUserByFields(application *Application, field string) (*User, error) {
+	organizations := []string{}
+	if strings.Contains(field, "/") {
+		var organization string
+		organization, field = util.GetOwnerAndNameFromIdNoCheck(field)
+		organizations = append(organizations, organization)
+	} else {
+		for _, id := range append(application.ExternalUsers, application.ExternalGroups...) {
+			organization, _ := util.GetOwnerAndNameFromIdNoCheck(id)
+			if !util.InSlice(organizations, organization) {
+				organizations = append(organizations, organization)
+			}
+		}
+	}
+
+	var result *User
+	for _, organization := range organizations {
+		if organization == "" || organization == application.Organization {
+			continue
+		}
+
+		user, err := GetUserByFields(organization, field)
+		if err != nil {
+			return nil, err
+		}
+		if user == nil || !application.IsExternalUser(user) {
+			continue
+		}
+		if result != nil {
+			return nil, nil
+		}
+		result = user
+	}
+	return result, nil
+}
+
 func SetUserField(user *User, field string, value string) (bool, error) {
+	if !util.FilterSQLIdentifier(field) {
+		return false, fmt.Errorf("invalid user field: %s", field)
+	}
+
 	bean := make(map[string]interface{})
 	if field == "password" {
 		organization, err := GetOrganizationByUser(user)
@@ -384,7 +431,31 @@ func SetUserOAuthProperties(organization *Organization, user *User, providerType
 		setUserProperty(user, propertyName, userInfo.Email)
 		if user.Email == "" {
 			user.Email = userInfo.Email
+			user.EmailVerified = userInfo.EmailVerified
 		}
+	}
+	if userInfo.Phone != "" && user.Phone == "" {
+		countryCode := userInfo.CountryCode
+		if countryCode == "" {
+			countryCode = user.CountryCode
+		}
+		if countryCode != "" {
+			existingUser, err := GetUserByPhoneAndCountryCode(user.Owner, userInfo.Phone, countryCode)
+			if err != nil {
+				return false, err
+			}
+			if existingUser == nil || existingUser.GetId() == user.GetId() {
+				user.Phone = userInfo.Phone
+				user.PhoneVerified = userInfo.PhoneVerified
+				user.CountryCode = countryCode
+			}
+		}
+	}
+	if userInfo.Gender != "" && user.Gender == "" {
+		user.Gender = userInfo.Gender
+	}
+	if userInfo.Address != "" && strings.TrimSpace(strings.Join(user.Address, "")) == "" {
+		user.Address = []string{userInfo.Address}
 	}
 
 	if userInfo.UnionId != "" {
@@ -742,6 +813,13 @@ func CheckPermissionForUpdateUser(oldUser, newUser *User, isAdmin bool, allowDis
 		if !userVisible(isAdmin, item) {
 			newUser.CountryCode = oldUser.CountryCode
 		} else {
+			// the country code is picked in the phone field, so a user who may change the phone may change it too
+			phoneItem := GetAccountItemByName("Phone", organization)
+			if item != nil && item.ModifyRule == "Admin" && phoneItem != nil && phoneItem.ModifyRule == "Self" && userVisible(isAdmin, phoneItem) {
+				countryCodeItem := *item
+				countryCodeItem.ModifyRule = "Self"
+				item = &countryCodeItem
+			}
 			itemsChanged = append(itemsChanged, item)
 		}
 	}
@@ -1257,6 +1335,8 @@ func StringArrayToStruct[T any](stringArray [][]string) ([]*T, error) {
 	var err error
 
 	for idx, m := range excelMap {
+		// the row in the sheet: the first one holds the column names
+		row := idx + 2
 		instance := new(T)
 		reflectedInstance := reflect.ValueOf(instance).Elem()
 
@@ -1284,7 +1364,7 @@ func StringArrayToStruct[T any](stringArray [][]string) ([]*T, error) {
 			case reflect.Int:
 				intVal, err := strconv.Atoi(v)
 				if err != nil {
-					return nil, fmt.Errorf("line %d - column %s: %s", idx+1, fName, err.Error())
+					return nil, fmt.Errorf("line %d, column %s: %q is not a whole number", row, k, v)
 				}
 				fv.SetInt(int64(intVal))
 				continue
@@ -1292,6 +1372,11 @@ func StringArrayToStruct[T any](stringArray [][]string) ([]*T, error) {
 
 			switch fv.Type() {
 			case reflect.TypeOf([]string{}):
+				// a list typed into a cell as text, such as "org/admins, org/staff", not as JSON
+				if !strings.HasPrefix(strings.TrimSpace(v), "[") {
+					fv.Set(reflect.ValueOf(splitCellList(v)))
+					continue
+				}
 				err = setReflectAttr[[]string](&fv, v)
 			case reflect.TypeOf([]*string{}):
 				err = setReflectAttr[[]*string](&fv, v)
@@ -1314,7 +1399,7 @@ func StringArrayToStruct[T any](stringArray [][]string) ([]*T, error) {
 			}
 
 			if err != nil {
-				return nil, fmt.Errorf("line %d: %s", idx, err.Error())
+				return nil, fmt.Errorf("line %d, column %s: %q is not valid JSON (%s), write it like %s or leave the cell empty", row, k, truncateCell(v), err.Error(), getCellJsonExample(fv.Type()))
 			}
 		}
 		instances = append(instances, instance)
@@ -1394,4 +1479,32 @@ func TriggerWebhookForUser(action string, user *User) {
 	util.SafeGoroutine(func() {
 		AddRecord(record)
 	})
+}
+
+// splitCellList is the list typed into a cell, its items separated by commas, semicolons or new lines
+func splitCellList(cell string) []string {
+	items := []string{}
+	for _, item := range strings.FieldsFunc(cell, func(r rune) bool { return r == ',' || r == ';' || r == '\n' || r == '\r' }) {
+		if item = strings.TrimSpace(item); item != "" {
+			items = append(items, item)
+		}
+	}
+	return items
+}
+
+func truncateCell(cell string) string {
+	if len([]rune(cell)) > 50 {
+		return string([]rune(cell)[:50]) + "..."
+	}
+	return cell
+}
+
+func getCellJsonExample(t reflect.Type) string {
+	if t.Kind() == reflect.Map {
+		return `{"key": "value"}`
+	}
+	if t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.String {
+		return `["a", "b"]`
+	}
+	return `[{...}]`
 }

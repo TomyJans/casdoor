@@ -16,6 +16,7 @@ package controllers
 
 import (
 	"encoding/json"
+	"fmt"
 
 	"github.com/beego/beego/v2/core/utils/pagination"
 	"github.com/casdoor/casdoor/conf"
@@ -80,7 +81,7 @@ func (c *ApiController) GetProviders() {
 // @Success 200 {array} object.Provider The Response object
 // @router /get-global-providers [get]
 func (c *ApiController) GetGlobalProviders() {
-	if !c.requireGlobalAdmin() {
+	if !c.RequireGlobalAdmin() {
 		return
 	}
 
@@ -161,7 +162,9 @@ func (c *ApiController) GetIdpDiscovery() {
 
 	issuer := c.Ctx.Input.Query("issuer")
 
-	discovery, err := idp.GetOidcDiscoveryByAdmin(issuer, c.IsGlobalAdmin())
+	isGlobalAdmin, user := c.isGlobalAdmin()
+	isTrusted := isGlobalAdmin || (user != nil && !object.IsTenantOwner(user.Owner))
+	discovery, err := idp.GetOidcDiscoveryByAdmin(issuer, isTrusted)
 	if err != nil {
 		c.ResponseError(err.Error())
 		return
@@ -257,7 +260,7 @@ func (c *ApiController) UpdateProvider() {
 		}
 	}
 
-	c.Data["json"] = wrapActionResponse(object.UpdateProvider(id, &provider))
+	c.Data["json"] = WrapActionResponse(object.UpdateProvider(id, &provider))
 	c.ServeJSON()
 }
 
@@ -293,8 +296,58 @@ func (c *ApiController) AddProvider() {
 		return
 	}
 
-	c.Data["json"] = wrapActionResponse(object.AddProvider(&provider))
+	c.Data["json"] = WrapActionResponse(object.AddProvider(&provider))
 	c.ServeJSON()
+}
+
+// CopyProvider
+// @Title CopyProvider
+// @Tag Provider API
+// @Description copy a provider, keeping its secrets, under a new name
+// @Param   id     query    string  true        "The id ( owner/name ) of the provider"
+// @Success 200 {object} object.Provider The Response object
+// @router /copy-provider [post]
+func (c *ApiController) CopyProvider() {
+	id := c.Ctx.Input.Query("id")
+
+	provider, err := object.GetProvider(id)
+	if err != nil {
+		c.ResponseError(err.Error())
+		return
+	}
+	if provider == nil {
+		c.ResponseError(fmt.Sprintf(c.T("auth:The provider: %s does not exist"), id))
+		return
+	}
+
+	ok := c.requireProviderSavePermission(provider)
+	if !ok {
+		return
+	}
+
+	count, err := object.GetProviderCount("", "", "")
+	if err != nil {
+		c.ResponseError(err.Error())
+		return
+	}
+
+	err = checkQuotaForProvider(int(count))
+	if err != nil {
+		c.ResponseError(err.Error())
+		return
+	}
+
+	provider.Name = fmt.Sprintf("%s_%s", provider.Name, util.GetRandomName())
+	provider.CreatedTime = util.GetCurrentTime()
+	provider.DisplayName = fmt.Sprintf("Copy Provider - %s", provider.Name)
+
+	_, err = object.AddProvider(provider)
+	if err != nil {
+		c.ResponseError(err.Error())
+		return
+	}
+
+	c.ResponseOk(c.getMaskedProvider(provider, true))
 }
 
 // DeleteProvider
@@ -317,6 +370,6 @@ func (c *ApiController) DeleteProvider() {
 		return
 	}
 
-	c.Data["json"] = wrapActionResponse(object.DeleteProvider(&provider))
+	c.Data["json"] = WrapActionResponse(object.DeleteProvider(&provider))
 	c.ServeJSON()
 }

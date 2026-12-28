@@ -14,6 +14,7 @@ import {authConfig} from "@/auth/Auth";
 import * as Obfuscator from "@/auth/Obfuscator";
 import * as ApplicationBackend from "@/backend/ApplicationBackend";
 import * as AuthBackend from "@/backend/AuthBackend";
+import * as Conf from "@/Conf";
 import * as UserBackend from "@/backend/UserBackend";
 import * as Setting from "@/lib/setting";
 import {cn} from "@/lib/utils";
@@ -42,6 +43,7 @@ export default function ForgetPage() {
   const [confirm, setConfirm] = React.useState("");
   const [passwordFocused, setPasswordFocused] = React.useState(false);
   const [loading, setLoading] = React.useState(false);
+  const [accountError, setAccountError] = React.useState(false);
 
   React.useEffect(() => {
     ApplicationBackend.getApplication("admin", applicationName)
@@ -67,8 +69,9 @@ export default function ForgetPage() {
 
   // same matching rules as GetProviderByCategoryAndRule() in the backend, for the "forget" method
   const hasProviderOfCategory = (category: string) =>
-    application?.providers?.some((providerItem: any) => providerItem?.provider?.category === category &&
-      ["forget", "", "All", "all", "None"].includes(providerItem.rule)) ?? false;
+    (application?.providers?.some((providerItem: any) => providerItem?.provider?.category === category &&
+      ["forget", "", "All", "all", "None"].includes(providerItem.rule)) ?? false) ||
+    (category === "Email" && Conf.HasDefaultEmailProvider);
 
   // only advertise the identifiers that can be used: a lookup by email or phone is
   // a dead end when the matching provider is not configured for the application
@@ -85,8 +88,14 @@ export default function ForgetPage() {
   };
 
   const findAccount = () => {
+    const identifier = username.trim();
+    if (identifier === "") {
+      setAccountError(true);
+      return;
+    }
+
     setLoading(true);
-    AuthBackend.getEmailAndPhone(application.organization, username)
+    AuthBackend.getEmailAndPhone(application.organization, identifier)
       .then((res: any) => {
         if (res.status !== "ok") {
           Setting.showMessage("error", res.msg);
@@ -101,7 +110,7 @@ export default function ForgetPage() {
           return;
         }
 
-        setAccount(res.data?.name ?? username);
+        setAccount(res.data?.name ?? identifier);
         setDest({email, phone, countryCode: res.data?.countryCode ?? ""});
         setMethod(email ? "email" : "phone");
         setStep("verify");
@@ -183,7 +192,7 @@ export default function ForgetPage() {
           // back to where the sign-in started, so the OAuth flow can carry on to
           // the application; without a stored URL the application's own sign-in
           // page is the destination, not Casdoor's
-          const link = Setting.getStoredSigninUrl() || Setting.getLoginLink(application) || "/login";
+          const link = Setting.getStoredSigninUrl(application) || Setting.getLoginLink(application) || "/login";
           if (link.startsWith("/")) {
             navigate(link);
           } else {
@@ -213,7 +222,7 @@ export default function ForgetPage() {
         ? () => setStep("verify")
         : undefined;
 
-  const signinLink = Setting.getStoredSigninUrl() || Setting.getLoginLink(application) || "/login";
+  const signinLink = Setting.getStoredSigninUrl(application) || Setting.getLoginLink(application) || "/login";
   const backToSigninClass = "inline-flex items-center gap-1.5 font-medium text-foreground underline-offset-4 hover:underline";
 
   return (
@@ -274,8 +283,18 @@ export default function ForgetPage() {
                 autoComplete="username"
                 placeholder={accountPlaceholder()}
                 value={username}
-                onChange={(e) => setUsername(e.target.value)}
+                aria-invalid={accountError}
+                aria-describedby={accountError ? "account-error" : undefined}
+                onChange={(e) => {
+                  setUsername(e.target.value);
+                  setAccountError(false);
+                }}
               />
+              {accountError ? (
+                <p id="account-error" className="text-xs text-destructive">
+                  {i18next.t("forget:Please input your username!")}
+                </p>
+              ) : null}
             </div>
             <Button type="submit" className="w-full" loading={loading}>
               {i18next.t("forget:Next Step")}

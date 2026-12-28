@@ -15,8 +15,10 @@
 package radius
 
 import (
+	"context"
 	"fmt"
 	"log"
+	"net"
 	"strings"
 	"sync"
 	"time"
@@ -69,12 +71,69 @@ func takeAccessState(state string, organization string, username string) bool {
 	return stateContent.ExpiredAt.After(time.Now()) && stateContent.Organization == organization && stateContent.Username == username
 }
 
+// radiusSecretSource uses the secret of the RADIUS client matching the source IP, and falls back to radiusSecret.
+type radiusSecretSource struct {
+	globalSecret []byte
+}
+
+func (s *radiusSecretSource) RADIUSSecret(ctx context.Context, remoteAddr net.Addr) ([]byte, error) {
+	client, err := object.GetRadiusClientByIp(getRemoteIp(remoteAddr))
+	if err != nil {
+		return nil, err
+	}
+	if client != nil {
+		return []byte(client.Secret), nil
+	}
+	return s.globalSecret, nil
+}
+
+func getRemoteIp(addr net.Addr) net.IP {
+	switch addr := addr.(type) {
+	case *net.UDPAddr:
+		return addr.IP
+	case *net.TCPAddr:
+		return addr.IP
+	}
+
+	host, _, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		return nil
+	}
+	return net.ParseIP(host)
+}
+
+func getRequestRadiusClient(r *radius.Request) *object.RadiusClient {
+	client, err := object.GetRadiusClientByIp(getRemoteIp(r.RemoteAddr))
+	if err != nil {
+		log.Printf("getRequestRadiusClient() failed, err = %v", err)
+		return nil
+	}
+	return client
+}
+
+// getClientOrganization pins the organization to the one the RADIUS client is bound to, if any.
+func getClientOrganization(client *object.RadiusClient, organization string) (string, bool) {
+	if client == nil || client.Organization == "" {
+		return organization, true
+	}
+	if organization != "" && organization != client.Organization {
+		log.Printf("RADIUS client: %s is not allowed to access organization: %s", client.Name, organization)
+		return "", false
+	}
+	return client.Organization, true
+}
+
 func StartRadiusServer() {
+	address := conf.GetListenAddress("radiusServerPort")
+	if address == "" {
+		return
+	}
+
 	secret := conf.GetConfigString("radiusSecret")
 	server := radius.PacketServer{
-		Addr:         "0.0.0.0:" + conf.GetConfigString("radiusServerPort"),
+		Addr:         address,
 		Handler:      radius.HandlerFunc(handlerRadius),
-		SecretSource: radius.StaticSecretSource([]byte(secret)),
+		SecretSource: &radiusSecretSource{globalSecret: []byte(secret)},
 	}
 	log.Printf("Starting Radius server on %s", server.Addr)
 	if err := server.ListenAndServe(); err != nil {
@@ -83,6 +142,12 @@ func StartRadiusServer() {
 }
 
 func handlerRadius(w radius.ResponseWriter, r *radius.Request) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("handlerRadius() recovered from panic: %v", rec)
+		}
+	}()
+
 	switch r.Code {
 	case radius.CodeAccessRequest:
 		// RFC 2869: a request carrying a Message-Authenticator must be silently
@@ -132,7 +197,14 @@ func handleAccessRequest(w radius.ResponseWriter, r *radius.Request) {
 	password := rfc2865.UserPassword_GetString(r.Packet)
 	organization := rfc2865.Class_GetString(r.Packet)
 	state := rfc2865.State_GetString(r.Packet)
-	log.Printf("handleAccessRequest() username=%v, org=%v", username, organization)
+	client := getRequestRadiusClient(r)
+	log.Printf("handleAccessRequest() username=%v, org=%v, client=%v", username, organization, getRadiusClientName(client))
+
+	organization, ok := getClientOrganization(client, organization)
+	if !ok {
+		w.Write(r.Response(radius.CodeAccessReject))
+		return
+	}
 
 	organization = getRadiusOrganization(organization)
 	org := getRadiusEnabledOrganization(organization)
@@ -172,7 +244,7 @@ func handleAccessRequest(w radius.ResponseWriter, r *radius.Request) {
 		return
 	}
 
-	w.Write(r.Response(radius.CodeAccessAccept))
+	w.Write(getAccessAccept(r, user))
 }
 
 func handleOtpResponse(w radius.ResponseWriter, r *radius.Request, organization string, username string, state string, passcode string) {
@@ -193,13 +265,44 @@ func handleOtpResponse(w radius.ResponseWriter, r *radius.Request, organization 
 		return
 	}
 
-	mfaUtil := object.GetMfaUtil(mfaProp.MfaType, mfaProp)
-	if object.VerifyMfaWithLimit(user, func() error { return mfaUtil.Verify(passcode, "en") }, "en") != nil {
+	if object.VerifyMfaWithLimit(user, func() error { return object.VerifyMfaPasscode(user, mfaProp, passcode, "en") }, "en") != nil {
 		w.Write(r.Response(radius.CodeAccessReject))
 		return
 	}
 
-	w.Write(r.Response(radius.CodeAccessAccept))
+	w.Write(getAccessAccept(r, user))
+}
+
+// getAccessAccept adds the reply attributes of the user's groups, e.g. Juniper-Local-User-Name, to the Access-Accept.
+func getAccessAccept(r *radius.Request, user *object.User) *radius.Packet {
+	response := r.Response(radius.CodeAccessAccept)
+
+	attributes, err := object.GetUserRadiusReplyAttributes(user)
+	if err != nil {
+		log.Printf("getAccessAccept() failed to get reply attributes, err = %v", err)
+		return r.Response(radius.CodeAccessReject)
+	}
+
+	for _, attribute := range attributes {
+		value, err := attribute.Encode()
+		if err != nil {
+			log.Printf("getAccessAccept() skipped reply attribute %d/%d, err = %v", attribute.VendorId, attribute.Type, err)
+			continue
+		}
+
+		if attribute.VendorId == 0 {
+			response.Add(radius.Type(attribute.Type), value)
+			continue
+		}
+
+		vsa, err := radius.NewVendorSpecific(attribute.VendorId, value)
+		if err != nil {
+			log.Printf("getAccessAccept() skipped reply attribute %d/%d, err = %v", attribute.VendorId, attribute.Type, err)
+			continue
+		}
+		response.Add(rfc2865.VendorSpecific_Type, vsa)
+	}
+	return response
 }
 
 func handleAccountingRequest(w radius.ResponseWriter, r *radius.Request) {
@@ -212,13 +315,18 @@ func handleAccountingRequest(w radius.ResponseWriter, r *radius.Request) {
 		organization, username, err = util.GetOwnerAndNameFromIdWithError(username)
 		if err != nil {
 			log.Printf("handleAccountingRequest() failed to parse username, err = %v", err)
-			w.Write(r.Response(radius.CodeAccessReject))
 			return
 		}
 	}
 
-	log.Printf("handleAccountingRequest() username=%v, org=%v, statusType=%v", username, organization, statusType)
-	if getRadiusEnabledOrganization(getRadiusOrganization(organization)) == nil {
+	client := getRequestRadiusClient(r)
+	log.Printf("handleAccountingRequest() username=%v, org=%v, statusType=%v, client=%v", username, organization, statusType, getRadiusClientName(client))
+	organization, ok := getClientOrganization(client, organization)
+	if !ok {
+		return
+	}
+	organization = getRadiusOrganization(organization)
+	if getRadiusEnabledOrganization(organization) == nil {
 		return
 	}
 
@@ -232,28 +340,46 @@ func handleAccountingRequest(w radius.ResponseWriter, r *radius.Request) {
 	switch statusType {
 	case rfc2866.AcctStatusType_Value_Start:
 		// Start an accounting session
-		ra := GetAccountingFromRequest(r)
+		ra := getAccountingRecord(r, organization, username)
 		err = object.AddRadiusAccounting(ra)
 	case rfc2866.AcctStatusType_Value_InterimUpdate, rfc2866.AcctStatusType_Value_Stop:
 		// Interim update to an accounting session | Stop an accounting session
-		var (
-			newRa = GetAccountingFromRequest(r)
-			oldRa *object.RadiusAccounting
-		)
-		oldRa, err = object.GetRadiusAccountingBySessionId(newRa.AcctSessionId)
+		newRa := getAccountingRecord(r, organization, username)
+		stop := statusType == rfc2866.AcctStatusType_Value_Stop
+		if newRa.AcctSessionId == "" {
+			err = fmt.Errorf("missing Acct-Session-Id")
+			return
+		}
+		var oldRa *object.RadiusAccounting
+		oldRa, err = object.GetRadiusAccountingBySessionId(newRa.Owner, newRa.AcctSessionId)
 		if err != nil {
 			return
 		}
 		if oldRa == nil {
-			if err = object.AddRadiusAccounting(newRa); err != nil {
-				return
+			if stop {
+				newRa.AcctStopTime = time.Now()
 			}
+			err = object.AddRadiusAccounting(newRa)
+			return
 		}
-		stop := statusType == rfc2866.AcctStatusType_Value_Stop
 		err = object.InterimUpdateRadiusAccounting(oldRa, newRa, stop)
 	case rfc2866.AcctStatusType_Value_AccountingOn, rfc2866.AcctStatusType_Value_AccountingOff:
 		// By default, no Accounting-On or Accounting-Off messages are sent (no acct-on-off).
 	default:
 		err = fmt.Errorf("unsupport statusType = %v", statusType)
 	}
+}
+
+func getRadiusClientName(client *object.RadiusClient) string {
+	if client == nil {
+		return ""
+	}
+	return client.Name
+}
+
+func getAccountingRecord(r *radius.Request, organization string, username string) *object.RadiusAccounting {
+	ra := GetAccountingFromRequest(r)
+	ra.Owner = organization
+	ra.Username = username
+	return ra
 }

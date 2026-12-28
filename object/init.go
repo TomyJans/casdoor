@@ -30,18 +30,23 @@ import (
 )
 
 func InitDb() {
+	// app-built-in is created last and cannot be deleted, so when it is missing an earlier first start was
+	// killed halfway, e.g. by a liveness probe, and the rest has to be created now
 	existed := initBuiltInOrganization()
-	if !existed {
+	if !existed || !isBuiltInApplicationExisted() {
 		initBuiltInPermission()
 		initBuiltInProvider()
 		initBuiltInUser()
-		initBuiltInApplication()
-		initBuiltInCert()
 		initBuiltInLdap()
+		initBuiltInApplication()
 	}
 
+	// cert-built-in signs the tokens of the applications without a cert, including app-built-in, so nobody
+	// can sign in when it is missing, e.g. after an earlier start failed halfway
+	initBuiltInCert()
+
 	existed = initBuiltInApiModel()
-	if !existed {
+	if !existed || !isBuiltInEnforcerExisted("api-enforcer-built-in") || !isBuiltInEnforcerExisted("user-enforcer-built-in") {
 		initBuiltInApiAdapter()
 		initBuiltInApiEnforcer()
 		initBuiltInUserModel()
@@ -102,6 +107,10 @@ func GetDefaultAccountItems() []*AccountItem {
 		{Name: "Groups", Visible: true, ViewRule: "Public", ModifyRule: "Admin"},
 		{Name: "Consents", Visible: true, ViewRule: "Self", ModifyRule: "Self"},
 		{Name: "3rd-party logins", Visible: true, ViewRule: "Self", ModifyRule: "Self"},
+		{Name: "Sessions", Visible: true, ViewRule: "Self", ModifyRule: "Self"},
+		{Name: "AI apps", Visible: true, ViewRule: "Self", ModifyRule: "Self"},
+		{Name: "Connected accounts", Visible: true, ViewRule: "Self", ModifyRule: "Self"},
+		{Name: "Approvals", Visible: true, ViewRule: "Self", ModifyRule: "Self"},
 		{Name: "Properties", Visible: true, ViewRule: "Admin", ModifyRule: "Admin"},
 		{Name: "Is online", Visible: true, ViewRule: "Admin", ModifyRule: "Admin"},
 		{Name: "Is admin", Visible: true, ViewRule: "Admin", ModifyRule: "Admin"},
@@ -279,6 +288,24 @@ func SetInitAdminPassword(password string, lang string) (bool, error) {
 		return false, err
 	}
 	return affected != 0, nil
+}
+
+func isBuiltInApplicationExisted() bool {
+	application, err := getApplication("admin", "app-built-in")
+	if err != nil {
+		panic(err)
+	}
+
+	return application != nil
+}
+
+func isBuiltInEnforcerExisted(name string) bool {
+	enforcer, err := GetEnforcer(util.GetId("built-in", name))
+	if err != nil {
+		panic(err)
+	}
+
+	return enforcer != nil
 }
 
 func initBuiltInApplication() {

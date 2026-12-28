@@ -178,14 +178,19 @@ func (idp *DingTalkIdProvider) GetUserInfo(token *oauth2.Token) (*UserInfo, erro
 
 	userDetail, err := idp.getUserCorpInfo(corpUserId, corpAccessToken)
 	email := dtUserInfo.Email
+	emailVerified := email != ""
 	unionId := dtUserInfo.UnionId
 	var extra map[string]string
 	if err == nil {
 		if userDetail.Mobile != "" {
 			dtUserInfo.Mobile = userDetail.Mobile
 		}
-		if userDetail.Email != "" {
+		if userDetail.OrgEmail != "" {
+			email = userDetail.OrgEmail
+			emailVerified = true
+		} else if userDetail.Email != "" {
 			email = userDetail.Email
+			emailVerified = strings.EqualFold(email, dtUserInfo.Email)
 		}
 		if userDetail.UnionId != "" {
 			unionId = userDetail.UnionId
@@ -206,7 +211,7 @@ func (idp *DingTalkIdProvider) GetUserInfo(token *oauth2.Token) (*UserInfo, erro
 		DisplayName:   displayNameFromNickname(dtUserInfo.Nick, "", "", email, idStr),
 		UnionId:       unionId,
 		Email:         email,
-		EmailVerified: email != "",
+		EmailVerified: emailVerified,
 		Phone:         dtUserInfo.Mobile,
 		PhoneVerified: dtUserInfo.Mobile != "",
 		CountryCode:   countryCode,
@@ -305,10 +310,11 @@ func (idp *DingTalkIdProvider) getUserId(unionId string, accessToken string) (st
 }
 
 type DingTalkUserDetail struct {
-	Mobile  string `json:"mobile"`
-	Email   string `json:"email"`
-	UnionId string `json:"unionid"`
-	Title   string `json:"title"`
+	OrgEmail string `json:"org_email"`
+	Mobile   string `json:"mobile"`
+	Email    string `json:"email"`
+	UnionId  string `json:"unionid"`
+	Title    string `json:"title"`
 }
 
 func (idp *DingTalkIdProvider) getUserCorpInfo(userId string, accessToken string) (*DingTalkUserDetail, error) {

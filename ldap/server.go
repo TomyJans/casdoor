@@ -22,14 +22,15 @@ import (
 	"strings"
 
 	"github.com/casdoor/casdoor/conf"
+	"github.com/casdoor/casdoor/ee"
 	"github.com/casdoor/casdoor/object"
 	ldap "github.com/casdoor/ldapserver"
 	"github.com/lor00x/goldap/message"
 )
 
 func StartLdapServer() {
-	ldapServerPort := conf.GetConfigString("ldapServerPort")
-	ldapsServerPort := conf.GetConfigString("ldapsServerPort")
+	ldapAddress := conf.GetListenAddress("ldapServerPort")
+	ldapsAddress := conf.GetListenAddress("ldapsServerPort")
 
 	server := ldap.NewServer()
 	serverSsl := ldap.NewServer()
@@ -41,17 +42,17 @@ func StartLdapServer() {
 	server.Handle(routes)
 	serverSsl.Handle(routes)
 	go func() {
-		if ldapServerPort == "" || ldapServerPort == "0" {
+		if ldapAddress == "" {
 			return
 		}
-		err := server.ListenAndServe("0.0.0.0:" + ldapServerPort)
+		err := server.ListenAndServe(ldapAddress)
 		if err != nil {
 			log.Printf("StartLdapServer() failed, err = %s", err.Error())
 		}
 	}()
 
 	go func() {
-		if ldapsServerPort == "" || ldapsServerPort == "0" {
+		if ldapsAddress == "" {
 			return
 		}
 		ldapsCertId := conf.GetConfigString("ldapsCertId")
@@ -66,7 +67,7 @@ func StartLdapServer() {
 		secureConn := func(s *ldap.Server) {
 			s.Listener = tls.NewListener(s.Listener, config)
 		}
-		err = serverSsl.ListenAndServe("0.0.0.0:"+ldapsServerPort, secureConn)
+		err = serverSsl.ListenAndServe(ldapsAddress, secureConn)
 		if err != nil {
 			log.Printf("StartLdapsServer() failed, err = %s", err.Error())
 		}
@@ -93,7 +94,7 @@ func getTLSconfig(ldapsCertId string) (*tls.Config, error) {
 	if rawCert == nil {
 		return nil, fmt.Errorf("cert is empty")
 	}
-	cert, err := tls.X509KeyPair([]byte(rawCert.Certificate), []byte(rawCert.PrivateKey))
+	cert, err := ee.GetCertTlsCertificate(rawCert)
 	if err != nil {
 		return &tls.Config{}, err
 	}
@@ -194,7 +195,7 @@ func handleSearch(w ldap.ResponseWriter, m *ldap.Message) {
 	}
 
 	if isPosixGroupFilter(r.Filter()) {
-		groups, code := GetFilteredGroups(m, string(r.BaseObject()), r.FilterString())
+		groups, code := GetFilteredGroups(m, string(r.BaseObject()), r.Filter())
 		if code != ldap.LDAPResultSuccess {
 			res.SetResultCode(code)
 			w.Write(res)

@@ -34,6 +34,74 @@ var Enforcer *casbin.Enforcer
 // Per-organisation scoping for application credentials is enforced in IsAllowed,
 // so that Casbin rule was both redundant and dangerously misleading.
 var defaultApiRules = [][]string{
+	{"*", "*", "POST", "/api/mfa/push/send", "*", "*"},
+	{"*", "*", "GET", "/api/get-user-personal-info", "*", "*"},
+	{"*", "*", "GET", "/api/get-mcp-records", "*", "*"},
+	{"*", "*", "GET", "/api/get-my-mcp-servers", "*", "*"},
+	{"*", "*", "GET", "/api/get-my-sessions", "*", "*"},
+	{"*", "*", "POST", "/api/delete-my-session", "*", "*"},
+	{"*", "*", "GET", "/api/get-my-agent-connections", "*", "*"},
+	{"*", "*", "POST", "/api/revoke-my-agent-connection", "*", "*"},
+	{"*", "*", "GET", "/api/get-my-vault-credentials", "*", "*"},
+	{"*", "*", "POST", "/api/set-my-vault-credential-application", "*", "*"},
+	{"*", "*", "POST", "/api/delete-my-vault-credential", "*", "*"},
+	{"*", "*", "GET", "/api/get-vault-connect-info", "*", "*"},
+	{"*", "*", "GET", "/api/get-my-ciba-requests", "*", "*"},
+	{"*", "*", "*", "/api/ssf/stream", "*", "*"},
+	{"*", "*", "*", "/api/ssf/status", "*", "*"},
+	{"*", "*", "POST", "/api/ssf/verify", "*", "*"},
+	{"*", "*", "POST", "/api/ssf/receive/*", "*", "*"},
+	{"*", "*", "POST", "/api/authzen/access/v1/evaluation", "*", "*"},
+	{"*", "*", "POST", "/api/authzen/access/v1/evaluations", "*", "*"},
+	{"*", "*", "POST", "/api/authzen/access/v1/search/subject", "*", "*"},
+	{"*", "*", "POST", "/api/authzen/access/v1/search/resource", "*", "*"},
+	{"*", "*", "POST", "/api/authzen/access/v1/search/action", "*", "*"},
+	{"*", "*", "GET", "/api/get-agent-card", "*", "*"},
+	{"*", "*", "GET", "/api/get-agent-cards", "*", "*"},
+	{"*", "*", "POST", "/api/web-bot-auth/sign", "*", "*"},
+	{"*", "*", "GET", "/api/get-form-fill-sites", "*", "*"},
+	{"*", "*", "GET", "/api/get-form-fill-account", "*", "*"},
+	{"*", "*", "POST", "/api/save-form-fill-account", "*", "*"},
+	{"*", "*", "GET", "/api/get-privileged-access", "*", "*"},
+	{"*", "*", "POST", "/api/request-privileged-access", "*", "*"},
+	{"*", "*", "POST", "/api/approve-privileged-request", "*", "*"},
+	{"*", "*", "POST", "/api/reject-privileged-request", "*", "*"},
+	{"*", "*", "POST", "/api/cancel-privileged-request", "*", "*"},
+	{"*", "*", "POST", "/api/return-privileged-request", "*", "*"},
+	{"*", "*", "POST", "/api/reveal-privileged-password", "*", "*"},
+	{"*", "*", "GET", "/api/get-my-access-review-items", "*", "*"},
+	{"*", "*", "POST", "/api/decide-access-review-items", "*", "*"},
+	{"*", "*", "POST", "/api/device/enroll", "*", "*"},
+	{"*", "*", "POST", "/api/device/status", "*", "*"},
+	{"*", "*", "POST", "/api/device/report", "*", "*"},
+	{"*", "*", "GET", "/api/device/challenge", "*", "*"},
+	{"*", "*", "GET", "/api/get-device-enrollment", "*", "*"},
+	{"*", "*", "POST", "/api/approve-device-enrollment", "*", "*"},
+	{"*", "*", "GET", "/api/get-my-devices", "*", "*"},
+	{"*", "*", "GET", "/api/get-portal", "*", "*"},
+	{"*", "*", "POST", "/api/open-portal-entry", "*", "*"},
+	{"*", "*", "POST", "/api/set-portal-favorites", "*", "*"},
+	{"*", "*", "POST", "/api/delete-device", "*", "*"},
+	{"*", "*", "GET", "/api/export-own-data", "*", "*"},
+	{"*", "*", "POST", "/api/delete-own-account", "*", "*"},
+	{"*", "*", "GET", "/api/mfa/push/challenge", "*", "*"},
+	{"*", "*", "POST", "/api/mfa/push/answer", "*", "*"},
+	{"*", "*", "GET", "/api/mfa/step-up/methods", "*", "*"},
+	{"*", "*", "POST", "/api/mfa/step-up/send-code", "*", "*"},
+	{"*", "*", "POST", "/api/mfa/step-up/verify", "*", "*"},
+	{"*", "*", "POST", "/api/mfa/step-up/redeem", "*", "*"},
+	{"*", "*", "GET", "/api/get-step-up-records", "*", "*"},
+	{"*", "*", "GET", "/api/get-altcha-challenge", "*", "*"},
+	{"*", "*", "GET", "/.well-known/ssf-configuration", "*", "*"},
+	{"*", "*", "GET", "/.well-known/authzen-configuration", "*", "*"},
+	{"*", "*", "GET", "/.well-known/http-message-signatures-directory", "*", "*"},
+	{"*", "*", "GET", "/.well-known/oauth-protected-resource/api/mcp/orgs/:organization", "*", "*"},
+	{"*", "*", "GET", "/api/get-license", "*", "*"},
+	{"*", "*", "GET", "/api/login/cert", "*", "*"},
+	{"*", "*", "POST", "/api/cloud-signin", "*", "*"},
+	{"*", "*", "GET", "/api/get-cert-challenge", "*", "*"},
+	{"*", "*", "POST", "/api/get-plugin-challenge", "*", "*"},
+	{"*", "*", "GET", "/api/get-plugin-script", "*", "*"},
 	{"built-in", "*", "*", "*", "*", "*"},
 	{"app-dcr", "*", "*", "/api/login/oauth/*", "*", "*"},
 	{"app-dcr", "*", "*", "/api/get-oauth-token", "*", "*"},
@@ -204,12 +272,21 @@ func InitApi() {
 	}
 }
 
-func IsAllowed(subOwner string, subName string, method string, urlPath string, objOwner string, objName string, extraInfo map[string]interface{}) (bool, error) {
+func IsAllowed(subOwner string, subName string, method string, urlPath string, objOwner string, objName string, extraInfo map[string]interface{}, getQuery func(string) string) (bool, error) {
 	if urlPath == "/api/mcp" {
-		if detailPath, ok := extraInfo["detailPathUrl"].(string); ok {
-			if detailPath == "initialize" || detailPath == "notifications/initialized" || detailPath == "ping" || detailPath == "tools/list" {
-				return true, nil
-			}
+		// every MCP request needs a credential, so that MCP clients start the OAuth flow when they connect
+		if subOwner == "anonymous" && subName == "anonymous" {
+			return false, nil
+		}
+
+		// only a tool call acts on objects, the MCP server answers the other methods by itself
+		if detailPath, _ := extraInfo["detailPathUrl"].(string); detailPath != "tools/call" {
+			return true, nil
+		}
+
+		// a tool that an extension adds acts through the REST APIs, every call of them is authorized by itself
+		if isExtraTool, _ := extraInfo["isExtraTool"].(bool); isExtraTool {
+			return true, nil
 		}
 	}
 
@@ -220,6 +297,8 @@ func IsAllowed(subOwner string, subName string, method string, urlPath string, o
 	}
 
 	if subOwner == "app" {
+		// An application credential is an admin of its own organization only, and a
+		// global admin only when the application belongs to the built-in organization.
 		appUser, err := object.GetAppUser(util.GetId(subOwner, subName))
 		if err != nil {
 			return false, err
@@ -268,7 +347,7 @@ func IsAllowed(subOwner string, subName string, method string, urlPath string, o
 	}
 
 	if !res {
-		res, err = object.CheckApiPermission(util.GetId(subOwner, subName), objOwner, urlPath, method)
+		res, err = object.CheckApiPermission(util.GetId(subOwner, subName), objOwner, urlPath, method, getQuery)
 		if err != nil {
 			return false, err
 		}
@@ -318,7 +397,7 @@ func dropNonUserSelfObject(subOwner string, subName string, urlPath string, objO
 
 func isAllowedInDemoMode(subOwner string, subName string, method string, urlPath string, objOwner string, objName string) bool {
 	if method == "POST" {
-		if strings.HasPrefix(urlPath, "/api/login") || urlPath == "/api/logout" || urlPath == "/api/sso-logout" || urlPath == "/api/signup" || urlPath == "/api/callback" || urlPath == "/api/send-verification-code" || urlPath == "/api/send-email" || urlPath == "/api/verify-captcha" || urlPath == "/api/verify-code" || urlPath == "/api/check-user-password" || strings.HasPrefix(urlPath, "/api/mfa/") || urlPath == "/api/webhook" || urlPath == "/api/get-qrcode" || urlPath == "/api/refresh-engines" {
+		if strings.HasPrefix(urlPath, "/api/login") || urlPath == "/api/logout" || urlPath == "/api/sso-logout" || urlPath == "/api/signup" || urlPath == "/api/callback" || urlPath == "/api/send-verification-code" || urlPath == "/api/send-email" || urlPath == "/api/verify-captcha" || urlPath == "/api/verify-code" || urlPath == "/api/check-user-password" || strings.HasPrefix(urlPath, "/api/mfa/") || urlPath == "/api/webhook" || urlPath == "/api/get-qrcode" {
 			return true
 		} else if urlPath == "/api/update-user" {
 			// Allow ordinary users to update their own information

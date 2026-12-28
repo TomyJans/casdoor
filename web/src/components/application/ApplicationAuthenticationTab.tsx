@@ -5,6 +5,7 @@ import {Switch} from "@/components/ui/switch";
 import {FormRow} from "@/components/crud/FormRow";
 import type {ApplicationTabProps} from "@/components/application/types";
 import * as Setting from "@/lib/setting";
+import {EditionNotice} from "@/components/common/EditionNotice";
 
 /** The "Authentication" tab: what the sign-in session allows and where it sends the user. */
 export function ApplicationAuthenticationTab({application, updateField}: ApplicationTabProps) {
@@ -17,6 +18,12 @@ export function ApplicationAuthenticationTab({application, updateField}: Applica
           onChange={(e) => updateField("cookieExpireInHours", Setting.myParseInt(e.target.value))}
         />
       </FormRow>
+      <FormRow labelKey="application:Sliding session">
+        <Switch
+          checked={!!application.enableSlidingSession}
+          onCheckedChange={(v) => updateField("enableSlidingSession", v)}
+        />
+      </FormRow>
       <FormRow labelKey="ldap:Default group">
         <Input value={application.defaultGroup ?? ""} onChange={(e) => updateField("defaultGroup", e.target.value)} />
       </FormRow>
@@ -24,12 +31,20 @@ export function ApplicationAuthenticationTab({application, updateField}: Applica
         <Switch checked={!!application.enableSignUp} onCheckedChange={(v) => updateField("enableSignUp", v)} />
       </FormRow>
       {application.enableSignUp ? (
-        <FormRow labelKey="application:Disable self signup">
-          <Switch
-            checked={!!application.disableSelfSignup}
-            onCheckedChange={(v) => updateField("disableSelfSignup", v)}
-          />
-        </FormRow>
+        <>
+          <FormRow labelKey="application:Disable self signup">
+            <Switch
+              checked={!!application.disableSelfSignup}
+              onCheckedChange={(v) => updateField("disableSelfSignup", v)}
+            />
+          </FormRow>
+          <FormRow labelKey="application:Signup approval">
+            <Switch
+              checked={!!application.signupApproval}
+              onCheckedChange={(v) => updateField("signupApproval", v)}
+            />
+          </FormRow>
+        </>
       ) : null}
       <FormRow labelKey="application:Disable signin">
         <Switch checked={!!application.disableSignin} onCheckedChange={(v) => updateField("disableSignin", v)} />
@@ -48,6 +63,7 @@ export function ApplicationAuthenticationTab({application, updateField}: Applica
           checked={!!application.enableExclusiveSignin}
           onCheckedChange={(v) => updateField("enableExclusiveSignin", v)}
         />
+        {application.enableExclusiveSignin ? <EditionNotice /> : null}
       </FormRow>
       {application.enableExclusiveSignin ? (
         <FormRow labelKey="application:Max sessions">
@@ -60,6 +76,16 @@ export function ApplicationAuthenticationTab({application, updateField}: Applica
           />
         </FormRow>
       ) : null}
+      <FormRow labelKey="organization:Inactive timeout minutes">
+        <Input
+          type="number"
+          min={0}
+          placeholder="0"
+          value={application.inactiveTimeoutMinutes || ""}
+          onChange={(e) => updateField("inactiveTimeoutMinutes", Setting.myParseInt(e.target.value))}
+        />
+        {application.inactiveTimeoutMinutes > 0 ? <EditionNotice /> : null}
+      </FormRow>
       <FormRow labelKey="application:Signin session">
         <Switch
           checked={!!application.enableSigninSession}

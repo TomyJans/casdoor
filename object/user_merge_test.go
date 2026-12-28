@@ -66,7 +66,7 @@ m = g(r.sub, p.sub) && r.obj == p.obj && r.act == p.act`)
 				t.Fatal(err)
 			}
 			userEnforcer = NewUserGroupEnforcer(enforcer)
-			if err := engine.Sync2(new(User), new(Organization), new(ThirdPartyLink), new(PasswordHistory), new(Token), new(Session), new(Syncer)); err != nil {
+			if err := engine.Sync2(new(User), new(Organization), new(ThirdPartyLink), new(PasswordHistory), new(Token), new(Session), new(Syncer), new(VaultCredential)); err != nil {
 				t.Fatal(err)
 			}
 			org := &Organization{Owner: "admin", Name: "merge-org", EnableSoftDeletion: scenario.softDelete}

@@ -11,6 +11,7 @@ import {TagsInput} from "@/components/common/TagsInput";
 import {FormRow} from "@/components/crud/FormRow";
 import type {ApplicationTabProps, MenuMode} from "@/components/application/types";
 import * as Setting from "@/lib/setting";
+import {ApplicationPortalFields} from "@/ee/components/application/ApplicationPortalFields";
 
 const APPLICATION_CATEGORIES = ["Default", "Agent"];
 const APPLICATION_TYPES = ["All", "OIDC", "OAuth", "SAML", "CAS"];
@@ -119,6 +120,17 @@ export function ApplicationBasicTab({
       <FormRow labelKey="general:Is shared">
         <Switch checked={!!application.isShared} onCheckedChange={(v) => updateField("isShared", v)} />
       </FormRow>
+      {/* a shared application already serves every organization */}
+      {application.isShared ? null : (
+        <>
+          <FormRow labelKey="application:External users">
+            <TagsInput value={application.externalUsers ?? []} onChange={(v) => updateField("externalUsers", v)} />
+          </FormRow>
+          <FormRow labelKey="application:External groups">
+            <TagsInput value={application.externalGroups ?? []} onChange={(v) => updateField("externalGroups", v)} />
+          </FormRow>
+        </>
+      )}
       <FormRow labelKey="general:Logo">
         <div className="space-y-2">
           <Input value={application.logo ?? ""} onChange={(e) => updateField("logo", e.target.value)} />
@@ -175,6 +187,10 @@ export function ApplicationBasicTab({
       <FormRow labelKey="organization:Tags">
         <TagsInput value={application.tags ?? []} onChange={(v) => updateField("tags", v)} />
       </FormRow>
+      <FormRow label={i18next.t("subscription:Group")} tooltip={i18next.t("application:Group - Tooltip")}>
+        <Input value={application.group ?? ""} onChange={(e) => updateField("group", e.target.value)} />
+      </FormRow>
+      <ApplicationPortalFields application={application} updateField={updateField} />
       <FormRow labelKey="application:Default tag">
         <SearchableSelect
           value={application.defaultTag ?? ""}

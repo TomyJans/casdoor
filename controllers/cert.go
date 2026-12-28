@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 
 	"github.com/beego/beego/v2/core/utils/pagination"
+	"github.com/casdoor/casdoor/ee"
 	"github.com/casdoor/casdoor/object"
 	"github.com/casdoor/casdoor/util"
 )
@@ -89,7 +90,7 @@ func (c *ApiController) GetCerts() {
 // @Success 200 {array} object.Cert The Response object
 // @router /get-global-certs [get]
 func (c *ApiController) GetGlobalCerts() {
-	if !c.requireGlobalAdmin() {
+	if !c.RequireGlobalAdmin() {
 		return
 	}
 
@@ -172,7 +173,22 @@ func (c *ApiController) UpdateCert() {
 		return
 	}
 
-	c.Data["json"] = wrapActionResponse(object.UpdateCert(id, &cert))
+	if err = object.CheckCertEdition(&cert); err != nil {
+		c.ResponseError(err.Error())
+		return
+	}
+
+	if err = object.ApplyCertCryptoPolicy(&cert, false, c.GetAcceptLanguage()); err != nil {
+		c.ResponseError(err.Error())
+		return
+	}
+
+	if err = c.checkHsmCertChange(&cert, id); err != nil {
+		c.ResponseError(err.Error())
+		return
+	}
+
+	c.Data["json"] = WrapActionResponse(object.UpdateCert(id, &cert))
 	c.ServeJSON()
 }
 
@@ -196,7 +212,22 @@ func (c *ApiController) AddCert() {
 		return
 	}
 
-	c.Data["json"] = wrapActionResponse(object.AddCert(&cert))
+	if err = object.CheckCertEdition(&cert); err != nil {
+		c.ResponseError(err.Error())
+		return
+	}
+
+	if err = object.ApplyCertCryptoPolicy(&cert, true, c.GetAcceptLanguage()); err != nil {
+		c.ResponseError(err.Error())
+		return
+	}
+
+	if err = c.checkHsmCertChange(&cert, ""); err != nil {
+		c.ResponseError(err.Error())
+		return
+	}
+
+	c.Data["json"] = WrapActionResponse(object.AddCert(&cert))
 	c.ServeJSON()
 }
 
@@ -215,7 +246,7 @@ func (c *ApiController) DeleteCert() {
 		return
 	}
 
-	c.Data["json"] = wrapActionResponse(object.DeleteCert(&cert))
+	c.Data["json"] = WrapActionResponse(object.DeleteCert(&cert))
 	c.ServeJSON()
 }
 
@@ -256,6 +287,33 @@ func (c *ApiController) UpdateCertDomainExpire() {
 	}
 	cert.DomainExpireTime = domainExpireTime
 
-	c.Data["json"] = wrapActionResponse(object.UpdateCert(id, cert))
+	c.Data["json"] = WrapActionResponse(object.UpdateCert(id, cert))
 	c.ServeJSON()
+}
+
+// RotateCert
+// @Title RotateCert
+// @Tag Cert API
+// @Description generate a new key pair for a JWT signing cert, the previous public key stays in the JWKS for the tokens it signed
+// @Param   id     query    string  true        "The id ( owner/name ) of the cert"
+// @Success 200 {object} controllers.Response The Response object
+// @router /rotate-cert [post]
+func (c *ApiController) RotateCert() {
+	id := c.Ctx.Input.Query("id")
+	cert, err := object.GetCert(id)
+	if err != nil {
+		c.ResponseError(err.Error())
+		return
+	}
+	if cert == nil {
+		c.ResponseError("the cert does not exist: " + id)
+		return
+	}
+
+	err = ee.RotateCert(cert)
+	if err != nil {
+		c.ResponseError(err.Error())
+		return
+	}
+	c.ResponseOk(cert.KeyId)
 }

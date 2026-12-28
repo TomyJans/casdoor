@@ -77,8 +77,8 @@ func TestDingTalkGetUserInfoCombinesStableIdentityAndCorpDetails(t *testing.T) {
 	if userInfo.Email != "corp@example.com" {
 		t.Errorf("Email = %q, want %q", userInfo.Email, "corp@example.com")
 	}
-	if !userInfo.EmailVerified {
-		t.Error("EmailVerified = false, want true")
+	if userInfo.EmailVerified {
+		t.Error("a different address-book email must not inherit login email verification")
 	}
 	if userInfo.Phone != "13100000000" {
 		t.Errorf("Phone = %q, want %q", userInfo.Phone, "13100000000")
@@ -88,6 +88,46 @@ func TestDingTalkGetUserInfoCombinesStableIdentityAndCorpDetails(t *testing.T) {
 	}
 	if userInfo.Extra["title"] != "Engineer" {
 		t.Errorf("Extra[title] = %q, want %q", userInfo.Extra["title"], "Engineer")
+	}
+}
+
+func TestDingTalkGetUserInfoVerifiesOnlyTrustedEmail(t *testing.T) {
+	for _, scenario := range []struct {
+		name     string
+		detail   string
+		email    string
+		verified bool
+	}{
+		{name: "organization email", detail: `{"org_email":"org@example.com","email":"other@example.com"}`, email: "org@example.com", verified: true},
+		{name: "matching login email", detail: `{"email":"PERSONAL@example.com"}`, email: "PERSONAL@example.com", verified: true},
+		{name: "different address-book email", detail: `{"email":"other@example.com"}`, email: "other@example.com"},
+		{name: "login email fallback", detail: `{}`, email: "personal@example.com", verified: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			idp := NewDingTalkIdProvider("client-id", "client-secret", "https://example.com/callback")
+			idp.SetHttpClient(&http.Client{Transport: dingTalkRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+				switch request.URL.Host + request.URL.Path {
+				case "api.dingtalk.com/v1.0/contact/users/me":
+					return newDingTalkTestResponse(http.StatusOK, `{"nick":"Alice","openId":"open-id","unionId":"personal-union","email":"personal@example.com"}`), nil
+				case "api.dingtalk.com/v1.0/oauth2/accessToken":
+					return newDingTalkTestResponse(http.StatusOK, `{"accessToken":"corp-token"}`), nil
+				case "oapi.dingtalk.com/topapi/user/getbyunionid":
+					return newDingTalkTestResponse(http.StatusOK, `{"errcode":0,"result":{"userid":"corp-user-id"}}`), nil
+				case "oapi.dingtalk.com/topapi/v2/user/get":
+					return newDingTalkTestResponse(http.StatusOK, fmt.Sprintf(`{"errmsg":"ok","result":%s}`, scenario.detail)), nil
+				default:
+					t.Fatalf("unexpected DingTalk request: %s", request.URL)
+					return nil, nil
+				}
+			})})
+			userInfo, err := idp.GetUserInfo(&oauth2.Token{AccessToken: "user-token"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if userInfo.Email != scenario.email || userInfo.EmailVerified != scenario.verified {
+				t.Errorf("email = %q (verified=%v), want %q (verified=%v)", userInfo.Email, userInfo.EmailVerified, scenario.email, scenario.verified)
+			}
+		})
 	}
 }
 

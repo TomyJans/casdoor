@@ -16,8 +16,11 @@ package controllers
 
 import (
 	"encoding/json"
+	"fmt"
+	"path/filepath"
 
 	"github.com/beego/beego/v2/core/utils/pagination"
+	"github.com/casdoor/casdoor/ee"
 	"github.com/casdoor/casdoor/object"
 	"github.com/casdoor/casdoor/util"
 )
@@ -62,6 +65,54 @@ func (c *ApiController) GetMarketplaceBundle() {
 	}
 
 	c.ResponseOk(bundle)
+}
+
+// DownloadMarketplaceFile
+// @Title DownloadMarketplaceFile
+// @Tag Integration API
+// @Description download a file of a Marketplace integration to install elsewhere, such as the plugin of an API gateway
+// @Param   owner         query    string  true        "The organization"
+// @Param   integrationId query    string  true        "The integration ID in the Marketplace"
+// @Param   path          query    string  true        "The file, one of the integration's downloads"
+// @Success 200 {file} file The file
+// @router /download-marketplace-file [get]
+func (c *ApiController) DownloadMarketplaceFile() {
+	integrationId := c.Ctx.Input.Query("integrationId")
+	path := c.Ctx.Input.Query("path")
+
+	data, err := ee.GetMarketplaceDownload(integrationId, path)
+	if err != nil {
+		c.ResponseError(err.Error())
+		return
+	}
+
+	c.Ctx.Output.Header("Content-Type", "application/octet-stream")
+	c.Ctx.Output.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filepath.Base(path)))
+	_ = c.Ctx.Output.Body(data)
+}
+
+// GetIntegrationNameConflict
+// @Title GetIntegrationNameConflict
+// @Tag Integration API
+// @Description check whether an integration of the type can be installed with the name
+// @Param   owner     query    string  true        "The organization to install in"
+// @Param   name      query    string  true        "The name of the integration"
+// @Param   type      query    string  true        "The type of the integration"
+// @Success 200 {string} string "what already has the name: invalid, integration, application or provider, empty when free"
+// @router /get-integration-name-conflict [get]
+func (c *ApiController) GetIntegrationNameConflict() {
+	owner := c.Ctx.Input.Query("owner")
+	if !c.requireOrganizationPermission(owner) {
+		return
+	}
+
+	conflict, err := object.GetIntegrationNameConflict(owner, c.Ctx.Input.Query("name"), c.Ctx.Input.Query("type"))
+	if err != nil {
+		c.ResponseError(err.Error())
+		return
+	}
+
+	c.ResponseOk(conflict)
 }
 
 // GetIntegrations
@@ -129,7 +180,7 @@ func (c *ApiController) GetIntegration() {
 // InstallIntegration
 // @Title InstallIntegration
 // @Tag Integration API
-// @Description install an integration from the Casdoor Marketplace
+// @Description install an integration from the Casdoor Marketplace, or from its bundle.json (global admins only)
 // @Param   body    body   object.IntegrationInstallRequest  true        "The integration, its variables and where to install it"
 // @Success 200 {object} controllers.Response The Response object
 // @router /install-integration [post]
@@ -145,13 +196,13 @@ func (c *ApiController) InstallIntegration() {
 		return
 	}
 
-	item, err := object.GetMarketplaceIntegration(req.IntegrationId)
+	integrationType, err := object.GetInstallIntegrationType(&req)
 	if err != nil {
 		c.ResponseError(err.Error())
 		return
 	}
 
-	switch item.Type {
+	switch integrationType {
 	case "app":
 		count, err := object.GetApplicationCount("", "", "")
 		if err != nil {
@@ -202,6 +253,6 @@ func (c *ApiController) DeleteIntegration() {
 		return
 	}
 
-	c.Data["json"] = wrapActionResponse(object.UninstallIntegration(&integration, c.IsGlobalAdmin(), c.GetAcceptLanguage()))
+	c.Data["json"] = WrapActionResponse(object.UninstallIntegration(&integration, c.IsGlobalAdmin(), c.GetAcceptLanguage()))
 	c.ServeJSON()
 }

@@ -155,6 +155,9 @@ func GetOwnerFromId(id string) string {
 
 func GetOwnerAndNameFromIdNoCheck(id string) (string, string) {
 	tokens := strings.SplitN(id, "/", 2)
+	if len(tokens) < 2 {
+		return id, ""
+	}
 	return tokens[0], tokens[1]
 }
 

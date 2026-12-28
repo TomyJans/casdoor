@@ -91,6 +91,33 @@ func GetSwaggerFolder() string {
 	return path
 }
 
+// serveSwaggerForAdmin serves the swagger folder to admins when it is not registered as a static path (runmode is not dev),
+// so the Swagger item of the admin menu still works in production
+func serveSwaggerForAdmin(ctx *context.Context) bool {
+	urlPath := ctx.Request.URL.Path
+	if urlPath != "/swagger" && !strings.HasPrefix(urlPath, "/swagger/") {
+		return false
+	}
+
+	userId := getSessionUser(ctx)
+	if userId == "" {
+		return false
+	}
+
+	user, err := object.GetUser(userId)
+	if err != nil || !user.IsAdminUser() {
+		return false
+	}
+
+	if urlPath == "/swagger" {
+		http.Redirect(ctx.ResponseWriter, ctx.Request, basePath+"/swagger/", http.StatusFound)
+		return true
+	}
+
+	http.StripPrefix("/swagger", http.FileServer(http.Dir(GetSwaggerFolder()))).ServeHTTP(ctx.ResponseWriter, ctx.Request)
+	return true
+}
+
 func fastAutoSignin(ctx *context.Context) (string, error) {
 	userId := getSessionUser(ctx)
 	if userId == "" || isSessionExpired(ctx) {
@@ -153,7 +180,7 @@ func fastAutoSignin(ctx *context.Context) (string, error) {
 		return "", nil
 	}
 
-	code, err := object.GetOAuthCode(userId, clientId, "", "autoSignin", responseType, redirectUri, scope, state, nonce, codeChallenge, resource, ctx.Input.CruSession.SessionID(stdcontext.Background()), authTime, ctx.Request.Host, getAcceptLanguage(ctx))
+	code, err := object.GetOAuthCode(userId, clientId, "", "autoSignin", responseType, redirectUri, scope, state, nonce, codeChallenge, resource, ctx.Input.CruSession.SessionID(stdcontext.Background()), authTime, getSessionAuthMethods(ctx), ctx.Request.Host, getAcceptLanguage(ctx))
 	if err != nil {
 		return "", err
 	} else if code.Message != "" {
@@ -175,6 +202,14 @@ func fastAutoSignin(ctx *context.Context) (string, error) {
 
 func isFastAutoSigninAllowed(ctx *context.Context, user *object.User, application *object.Application) (bool, error) {
 	if user.NeedUpdatePassword {
+		return false, nil
+	}
+
+	// the sign-in page asks for the contact that the provider of this session's sign-in requires
+	if pendingUserId, _ := ctx.Input.Session(object.SessionContactPending).(string); pendingUserId == user.GetId() {
+		return false, nil
+	}
+	if application.GetRequiredContact(object.GetSessionSigninProvider(ctx.Input.Session(object.SessionSigninProvider), user.GetId()), user) != "" {
 		return false, nil
 	}
 
@@ -235,6 +270,51 @@ func isSessionExpired(ctx *context.Context) bool {
 	return sessionData.ExpireTime != 0 && sessionData.ExpireTime < time.Now().Unix()
 }
 
+// serveOrganizationAuthorizeRedirect sends "/orgs/<organization>/login/oauth/authorize", the authorization endpoint in the
+// discovery document of an organization, to the login page with the organization in the query
+func serveOrganizationAuthorizeRedirect(ctx *context.Context) bool {
+	urlPath := ctx.Request.URL.Path
+	if !strings.HasPrefix(urlPath, "/orgs/") || !strings.HasSuffix(urlPath, "/login/oauth/authorize") {
+		return false
+	}
+	organization := strings.TrimSuffix(strings.TrimPrefix(urlPath, "/orgs/"), "/login/oauth/authorize")
+	if organization == "" || strings.Contains(organization, "/") {
+		return false
+	}
+
+	query := "organization=" + url.QueryEscape(organization)
+	if ctx.Request.URL.RawQuery != "" {
+		query += "&" + ctx.Request.URL.RawQuery
+	}
+	http.Redirect(ctx.ResponseWriter, ctx.Request, fmt.Sprintf("%s/login/oauth/authorize?%s", basePath, query), http.StatusFound)
+	return true
+}
+
+// serveMagicLinkRedirect sends the short link "/m/<token>" in a sign-in mail to the
+// sign-in page the link was asked from.
+func serveMagicLinkRedirect(ctx *context.Context) bool {
+	urlPath := ctx.Request.URL.Path
+	if !strings.HasPrefix(urlPath, object.MagicLinkUrlPrefix) {
+		return false
+	}
+
+	token := strings.TrimPrefix(urlPath, object.MagicLinkUrlPrefix)
+	if token == "" || strings.Contains(token, "/") {
+		return false
+	}
+
+	redirectPath, err := object.GetMagicLinkRedirectPath(token)
+	if err != nil {
+		responseError(ctx, err.Error())
+		return true
+	}
+
+	ctx.ResponseWriter.Header().Set("Cache-Control", "no-store")
+	ctx.ResponseWriter.Header().Set("Referrer-Policy", "no-referrer")
+	http.Redirect(ctx.ResponseWriter, ctx.Request, basePath+redirectPath, http.StatusFound)
+	return true
+}
+
 func StaticFilter(ctx *context.Context) {
 	urlPath := ctx.Request.URL.Path
 
@@ -246,6 +326,12 @@ func StaticFilter(ctx *context.Context) {
 		return
 	}
 	if strings.HasPrefix(urlPath, "/orgs/") && strings.Contains(urlPath, "/.well-known/") {
+		return
+	}
+	if serveOrganizationAuthorizeRedirect(ctx) {
+		return
+	}
+	if serveMagicLinkRedirect(ctx) {
 		return
 	}
 	if serveAuthCallbackHandlerScript(ctx) {
@@ -261,6 +347,21 @@ func StaticFilter(ctx *context.Context) {
 		return
 	}
 	if strings.HasPrefix(urlPath, "/scim") {
+		return
+	}
+	if serveSwaggerForAdmin(ctx) {
+		return
+	}
+
+	// a pushed authorization request (RFC 9126) is expanded the same way, the request_uri works once
+	if (urlPath == "/login/oauth/authorize" || urlPath == "/signup/oauth/authorize") && ctx.Request.URL.Query().Get("request_uri") != "" {
+		query, err := object.ResolvePushedAuthorizationRequest(ctx.Request.URL.Query())
+		if err != nil {
+			responseError(ctx, err.Error())
+			return
+		}
+
+		http.Redirect(ctx.ResponseWriter, ctx.Request, fmt.Sprintf("%s%s?%s", basePath, urlPath, query.Encode()), http.StatusFound)
 		return
 	}
 
@@ -329,7 +430,7 @@ func StaticFilter(ctx *context.Context) {
 		}
 		dir = strings.ReplaceAll(dir, "\\", "/")
 		ctx.ResponseWriter.WriteHeader(http.StatusNotFound)
-		errorText := fmt.Sprintf("The Casdoor frontend HTML file: \"index.html\" was not found, it should be placed at: \"%s/web/build/index.html\". For more information, see: https://casdoor.org/docs/basic/server-installation/#frontend-1", dir)
+		errorText := fmt.Sprintf("The Casdoor frontend HTML file: \"index.html\" was not found, it should be placed at: \"%s/web/build/index.html\". For more information, see: https://casdoor.ai/docs/basic/server-installation/#frontend-1", dir)
 		http.ServeContent(ctx.ResponseWriter, ctx.Request, "Casdoor frontend has encountered error...", time.Now(), strings.NewReader(errorText))
 		return
 	}
@@ -377,6 +478,15 @@ func serveFileWithReplace(w http.ResponseWriter, r *http.Request, name string, o
 		newContent = addBasePathToHtml(newContent)
 		newContent = addWebConfigToHtml(newContent)
 		newContent = addIssuerToHtml(newContent, r)
+
+		headHtml, settingTime := object.GetHeadHtml()
+		if headHtml != "" {
+			newContent = strings.Replace(newContent, "</head>", headHtml+"</head>", 1)
+		}
+		// a 304 by the file's modification time would keep the old head HTML after the setting is changed
+		if !modTime.IsZero() && settingTime.After(modTime) {
+			modTime = settingTime
+		}
 	}
 
 	newContent = strings.ReplaceAll(newContent, oldStaticBaseUrl, newStaticBaseUrl)
@@ -396,31 +506,36 @@ func addWebConfigToHtml(content string) string {
 	return strings.Replace(content, "</head>", meta+"</head>", 1)
 }
 
-// getClientIdOfPage returns the client_id of the authorization request a page belongs to: in the query string of the
-// sign-in page, or in the state of the callback page of a third-party sign-in
-func getClientIdOfPage(r *http.Request) string {
-	clientId := r.URL.Query().Get("client_id")
-	if clientId != "" {
-		return clientId
+// getAuthorizationQueryOfPage returns the query of the authorization request a page belongs to: the query string of the
+// sign-in page, or the one in the state of the callback page of a third-party sign-in
+func getAuthorizationQueryOfPage(r *http.Request) url.Values {
+	query := r.URL.Query()
+	if query.Get("client_id") != "" {
+		return query
 	}
 
-	state, err := base64.StdEncoding.DecodeString(r.URL.Query().Get("state"))
+	state, err := base64.StdEncoding.DecodeString(query.Get("state"))
 	if err != nil {
-		return ""
+		return url.Values{}
 	}
-	query, err := url.ParseQuery(strings.TrimPrefix(string(state), "?"))
+	stateQuery, err := url.ParseQuery(strings.TrimPrefix(string(state), "?"))
 	if err != nil {
-		return ""
+		return url.Values{}
 	}
-	return query.Get("client_id")
+	return stateQuery
 }
 
 // addIssuerToHtml tells the frontend the issuer it has to send back as `iss` in authorization responses (RFC 9207),
 // the issuer of the client's organization when the organization has its own issuer
 func addIssuerToHtml(content string, r *http.Request) string {
 	issuer := object.GetOidcIssuer(r.Host)
-	if clientId := getClientIdOfPage(r); clientId != "" {
+	query := getAuthorizationQueryOfPage(r)
+	if clientId := query.Get("client_id"); clientId != "" {
 		application, err := object.GetApplicationByClientId(clientId)
+		if err == nil && application != nil {
+			// the shared application of a URL client_id works for the organization the authorization request is sent to
+			application, err = object.GetSigninApplicationOfOrganization(application, query.Get("organization"))
+		}
 		if err == nil && application != nil {
 			applicationIssuer, err := object.GetOidcIssuerByApplication(r.Host, application)
 			if err == nil {

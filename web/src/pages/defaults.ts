@@ -5,6 +5,7 @@
 import dayjs from "dayjs";
 import * as Conf from "@/Conf";
 import * as Setting from "@/lib/setting";
+import {getDelegatedAdmin, isDelegatedAdmin} from "@/ee/lib/delegated-admin";
 import {SignupTableDefaultCssMap} from "@/lib/signup-css";
 import type {Account} from "@/hooks/use-account";
 
@@ -48,6 +49,51 @@ export function newAgent(account: Account) {
     url: "",
     token: "",
     application: "",
+    description: "",
+    manager: "",
+    isForbidden: false,
+  };
+}
+
+export function newSsfStream(account: Account) {
+  const randomName = Setting.getRandomName();
+  const owner = Setting.getRequestOrganization(account);
+  return {
+    owner,
+    name: `ssf_stream_${randomName}`,
+    createdTime: now(),
+    displayName: `New SSF Stream - ${randomName}`,
+    description: "",
+    application: "",
+    issuer: "",
+    audience: "",
+    endpointUrl: "",
+    authorizationHeader: "",
+    eventsRequested: [],
+    status: "enabled",
+    reason: "",
+  };
+}
+
+export function newSsfReceiver(account: Account) {
+  const randomName = Setting.getRandomName();
+  const owner = Setting.getRequestOrganization(account);
+  return {
+    owner,
+    name: `ssf_receiver_${randomName}`,
+    createdTime: now(),
+    displayName: `New SSF Receiver - ${randomName}`,
+    description: "",
+    isEnabled: false,
+    issuer: "",
+    jwksUri: "",
+    audience: "",
+    authorizationHeader: "",
+    subjectProvider: "",
+    revokeTokens: true,
+    revokeVault: true,
+    signOut: true,
+    disableUser: false,
   };
 }
 
@@ -194,6 +240,8 @@ export function newForm(account: Account) {
 export function newGroup(account: Account) {
   const randomName = Setting.getRandomName();
   const owner = Setting.getRequestOrganization(account);
+  // a delegated admin adds groups under the first group they administer
+  const delegatedParent = isDelegatedAdmin(account) ? getDelegatedAdmin(account)?.rootGroups?.[0] : undefined;
   return {
     owner,
     name: `group_${randomName}`,
@@ -201,8 +249,8 @@ export function newGroup(account: Account) {
     updatedTime: now(),
     displayName: `New Group - ${randomName}`,
     type: "Virtual",
-    parentId: account.owner,
-    isTopGroup: true,
+    parentId: delegatedParent ?? account.owner,
+    isTopGroup: !delegatedParent,
     isEnabled: true,
   };
 }
@@ -247,6 +295,21 @@ export function newKey(account: Account) {
     accessKey: "",
     accessSecret: "",
     expireTime: "",
+    state: "Active",
+  };
+}
+
+export function newRadiusClient() {
+  const randomName = Setting.getRandomName();
+  return {
+    owner: "admin",
+    name: `radius_client_${randomName}`,
+    createdTime: now(),
+    updatedTime: now(),
+    displayName: `New RADIUS Client - ${randomName}`,
+    organization: "",
+    ipRanges: "",
+    secret: "",
     state: "Active",
   };
 }
@@ -499,6 +562,22 @@ export function newSubscription(account: Account) {
   };
 }
 
+export function newMigration(account: Account) {
+  const randomName = Setting.getRandomName();
+  return {
+    owner: "admin",
+    name: `migration_${randomName}`,
+    createdTime: now(),
+    displayName: `New Migration - ${randomName}`,
+    organization: Setting.getRequestOrganization(account),
+    plugin: "",
+    host: "",
+    clientId: "",
+    clientSecret: "",
+    metadata: "",
+  };
+}
+
 export function newSyncer(account: Account) {
   const randomName = Setting.getRandomName();
   const organizationName = Setting.getRequestOrganization(account);
@@ -653,6 +732,7 @@ export function newWebhook(account: Account) {
     name: `webhook_${randomName}`,
     createdTime: now(),
     organization: organizationName,
+    type: "HTTP",
     url: "https://example.com/callback",
     method: "POST",
     contentType: "application/json",

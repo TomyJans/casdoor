@@ -41,6 +41,10 @@ type Syncer struct {
 
 	Organization string `xorm:"varchar(100)" json:"organization"`
 	Type         string `xorm:"varchar(100)" json:"type"`
+	// the installed action of kind "syncer" a syncer of type Plugin runs, such as the Authing import
+	Plugin string `xorm:"varchar(100)" json:"plugin"`
+	// more settings of a syncer of type Plugin as the plugin documents them, usually JSON, such as a private key
+	Metadata     string `xorm:"mediumtext" json:"metadata"`
 	DatabaseType string `xorm:"varchar(100)" json:"databaseType"`
 	SslMode      string `xorm:"varchar(100)" json:"sslMode"`
 	SslRootCert  string `xorm:"mediumtext" json:"sslRootCert"`
@@ -214,6 +218,10 @@ func UpdateSyncer(id string, syncer *Syncer, isGlobalAdmin bool, lang string) (b
 	}
 
 	if affected == 1 {
+		if id != syncer.GetId() {
+			NotifyCluster("syncer", id)
+		}
+		NotifyCluster("syncer", syncer.GetId())
 		err = addSyncerJob(syncer)
 		if err != nil {
 			return false, err
@@ -267,6 +275,7 @@ func AddSyncer(syncer *Syncer) (bool, error) {
 	}
 
 	if affected == 1 {
+		NotifyCluster("syncer", syncer.GetId())
 		err = addSyncerJob(syncer)
 		if err != nil {
 			return false, err
@@ -284,6 +293,7 @@ func DeleteSyncer(syncer *Syncer) (bool, error) {
 
 	if affected == 1 {
 		deleteSyncerJob(syncer)
+		NotifyCluster("syncer", syncer.GetId())
 	}
 
 	return affected != 0, nil
@@ -301,7 +311,7 @@ func (syncer *Syncer) getTableColumnsTypeMap() map[string]string {
 	return m
 }
 
-func (syncer *Syncer) getTable() string {
+func (syncer *Syncer) GetTable() string {
 	if syncer.DatabaseType == "mssql" {
 		return fmt.Sprintf("[%s]", syncer.Table)
 	} else {
@@ -309,7 +319,7 @@ func (syncer *Syncer) getTable() string {
 	}
 }
 
-func (syncer *Syncer) getKeyColumn() *TableColumn {
+func (syncer *Syncer) GetKeyColumn() *TableColumn {
 	var column *TableColumn
 	for _, tableColumn := range syncer.TableColumns {
 		if tableColumn.IsKey {
@@ -333,12 +343,12 @@ func (syncer *Syncer) getKeyColumn() *TableColumn {
 }
 
 func (syncer *Syncer) getLocalPrimaryKey() string {
-	column := syncer.getKeyColumn()
+	column := syncer.GetKeyColumn()
 	return util.CamelToSnakeCase(column.CasdoorName)
 }
 
-func (syncer *Syncer) getTargetTablePrimaryKey() string {
-	column := syncer.getKeyColumn()
+func (syncer *Syncer) GetTargetTablePrimaryKey() string {
+	column := syncer.GetKeyColumn()
 	return column.Name
 }
 

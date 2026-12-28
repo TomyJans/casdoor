@@ -18,17 +18,13 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/casdoor/casdoor/util"
 	"github.com/golang-jwt/jwt/v5"
 )
 
-var (
-	idJagUsedJtis      = map[string]time.Time{}
-	idJagUsedJtisMutex sync.Mutex
-)
+var idJagUsedJtis = newSharedMap[bool]("id_jag_jti")
 
 // IsIdJag reports whether a JWT bearer assertion is an ID-JAG, by its "typ" header
 func IsIdJag(assertion string) bool {
@@ -46,7 +42,7 @@ func GetIdJagGrantToken(application *Application, clientSecret string, assertion
 	// a public client of a client ID metadata document (Claude) has nothing to authenticate with, its ID-JAG is
 	// bound to its client_id and redeemed only once
 	isPublicClient := util.InSlice(application.Tags, cimdTag) && getPrivateKeyJwtCredential(application) == nil
-	if !isPublicClient && application.ClientSecret != clientSecret {
+	if !isPublicClient && !application.IsClientSecretValid(clientSecret) {
 		return nil, &TokenError{
 			Error:            InvalidClient,
 			ErrorDescription: "the client must authenticate to redeem an ID-JAG",
@@ -223,19 +219,9 @@ func getIdJagUser(organization *Organization, credential *FederatedCredential, c
 
 // useIdJagJti marks the jti of an ID-JAG as used, so that an ID-JAG is redeemed only once
 func useIdJagJti(jti string, expiresAt time.Time) bool {
-	idJagUsedJtisMutex.Lock()
-	defer idJagUsedJtisMutex.Unlock()
-
-	now := time.Now()
-	for key, value := range idJagUsedJtis {
-		if now.After(value) {
-			delete(idJagUsedJtis, key)
-		}
+	ttl := time.Until(expiresAt)
+	if ttl < time.Minute {
+		ttl = time.Minute
 	}
-
-	if _, ok := idJagUsedJtis[jti]; ok {
-		return false
-	}
-	idJagUsedJtis[jti] = expiresAt
-	return true
+	return idJagUsedJtis.StoreIfAbsent(jti, true, ttl)
 }

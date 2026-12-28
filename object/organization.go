@@ -77,6 +77,8 @@ type Organization struct {
 	DefaultTokenFields     []string   `xorm:"varchar(1000)" json:"defaultTokenFields"`
 	UserTypes              []string   `xorm:"mediumtext" json:"userTypes"`
 	Tags                   []string   `xorm:"mediumtext" json:"tags"`
+	BlockedEmailDomains    []string   `xorm:"mediumtext" json:"blockedEmailDomains"`
+	BlockDisposableEmails  bool       `xorm:"bool" json:"blockDisposableEmails"`
 	Languages              []string   `xorm:"varchar(255)" json:"languages"`
 	ThemeData              *ThemeData `xorm:"json" json:"themeData"`
 	MasterPassword         string     `xorm:"varchar(200)" json:"masterPassword"`
@@ -84,6 +86,7 @@ type Organization struct {
 	MasterVerificationCode string     `xorm:"varchar(100)" json:"masterVerificationCode"`
 	IpWhitelist            string     `xorm:"varchar(200)" json:"ipWhitelist"`
 	TrustedDbHosts         string     `xorm:"varchar(500)" json:"trustedDbHosts"`
+	IsTrusted              bool       `xorm:"bool" json:"isTrusted"`
 	InitScore              int        `json:"initScore"`
 	EnableSoftDeletion     bool       `json:"enableSoftDeletion"`
 	IsProfilePublic        bool       `json:"isProfilePublic"`
@@ -106,6 +109,11 @@ type Organization struct {
 
 	DcrPolicy    string                 `xorm:"varchar(100)" json:"dcrPolicy"`
 	IdJagIssuers []*FederatedCredential `xorm:"mediumtext" json:"idJagIssuers"`
+
+	SecurityPolicy   *SecurityPolicy    `xorm:"json" json:"securityPolicy"`
+	EnterprisePolicy *EnterprisePolicy  `xorm:"json" json:"enterprisePolicy"`
+	DeviceTrust      *DeviceTrustPolicy `xorm:"json" json:"deviceTrust"`
+	Portal           *PortalConfig      `xorm:"json" json:"portal"`
 
 	LdapAttributes     []string `xorm:"mediumtext" json:"ldapAttributes"`
 	EnableLdapPassword bool     `xorm:"bool" json:"enableLdapPassword"`
@@ -218,6 +226,11 @@ func GetMaskedOrganization(isAdmin bool, organization *Organization, errs ...err
 	if organization.KerberosKeytab != "" {
 		organization.KerberosKeytab = "***"
 	}
+	if organization.SecurityPolicy != nil && organization.SecurityPolicy.PasswordMigrationSecret != "" {
+		policy := *organization.SecurityPolicy
+		policy.PasswordMigrationSecret = "***"
+		organization.SecurityPolicy = &policy
+	}
 	if !isAdmin {
 		if organization.PasswordSalt != "" {
 			organization.PasswordSalt = "***"
@@ -299,6 +312,7 @@ func UpdateOrganization(id string, organization *Organization, isGlobalAdmin boo
 
 	if !isGlobalAdmin {
 		organization.TrustedDbHosts = org.TrustedDbHosts
+		organization.IsTrusted = org.IsTrusted
 		organization.NavItems = org.NavItems
 		organization.UserNavItems = org.UserNavItems
 		organization.WidgetItems = org.WidgetItems
@@ -330,11 +344,16 @@ func UpdateOrganization(id string, organization *Organization, isGlobalAdmin boo
 	if organization.PasswordSalt == "***" {
 		session.Omit("password_salt")
 	}
+	if organization.SecurityPolicy != nil && organization.SecurityPolicy.PasswordMigrationSecret == "***" && org.SecurityPolicy != nil {
+		organization.SecurityPolicy.PasswordMigrationSecret = org.SecurityPolicy.PasswordMigrationSecret
+	}
 
 	affected, err := session.Update(organization)
 	if err != nil {
 		return false, err
 	}
+	clearSecurityPolicyCache(name)
+	clearDeviceTrustPolicyCache(name)
 
 	return affected != 0, nil
 }
@@ -362,6 +381,17 @@ func checkReservedOrganizationName(name string) error {
 		return fmt.Errorf("the organization name: %s is reserved", name)
 	}
 	return nil
+}
+
+func CheckPasswordObfuscator(passwordObfuscatorType string, passwordObfuscatorKey string, lang string) error {
+	keyLength, err := util.CheckPasswordObfuscator(passwordObfuscatorType, passwordObfuscatorKey)
+	if err == nil {
+		return nil
+	}
+	if keyLength == 0 {
+		return fmt.Errorf(i18n.Translate(lang, "organization:Unsupported password obfuscator: %s"), passwordObfuscatorType)
+	}
+	return fmt.Errorf(i18n.Translate(lang, "organization:The %s password obfuscator key should be %d hexadecimal characters"), passwordObfuscatorType, keyLength)
 }
 
 func AddOrganization(organization *Organization) (bool, error) {
@@ -397,6 +427,75 @@ func AddOrganization(organization *Organization) (bool, error) {
 	}
 
 	return affected != 0, nil
+}
+
+// AddDefaultApplication gives a new organization its first application, so that users can be added to it right away
+// and it has a sign-in page to send them to
+func AddDefaultApplication(organization *Organization, lang string) error {
+	count, err := GetOrganizationApplicationCount("admin", organization.Name, "", "")
+	if err != nil || count > 0 {
+		return err
+	}
+
+	name := fmt.Sprintf("app-%s", organization.Name)
+	existing, err := getApplication("admin", name)
+	if err != nil {
+		return err
+	}
+	if existing != nil {
+		name = fmt.Sprintf("app-%s-%s", organization.Name, util.GetRandomName())
+	}
+
+	displayName := organization.DisplayName
+	if displayName == "" {
+		displayName = organization.Name
+	}
+	logo := organization.Logo
+	if logo == "" {
+		logo = fmt.Sprintf("%s/img/casdoor-logo_1185x256.png", conf.GetConfigString("staticBaseUrl"))
+	}
+
+	application := &Application{
+		Owner:          "admin",
+		Name:           name,
+		CreatedTime:    util.GetCurrentTime(),
+		DisplayName:    displayName,
+		Category:       "Default",
+		Type:           "All",
+		Logo:           logo,
+		Organization:   organization.Name,
+		Cert:           "cert-built-in",
+		EnablePassword: true,
+		EnableSignUp:   true,
+		Scopes:         []*ScopeItem{},
+		Providers: []*ProviderItem{
+			{Name: "provider_captcha_default", CanSignUp: false, CanSignIn: false, CanUnlink: false, Prompted: false, SignupGroup: "", Rule: ""},
+		},
+		SigninMethods: []*SigninMethod{
+			{Name: "Password", DisplayName: "Password", Rule: "All"},
+			{Name: "Verification code", DisplayName: "Verification code", Rule: "All"},
+			{Name: "WebAuthn", DisplayName: "WebAuthn", Rule: "None"},
+			{Name: "Face ID", DisplayName: "Face ID", Rule: "None"},
+		},
+		GrantTypes:           []string{"authorization_code", "password", "client_credentials", "token", "id_token", "refresh_token"},
+		Tags:                 []string{},
+		RedirectUris:         []string{"http://localhost:9000/callback"},
+		TokenFields:          []string{},
+		ExpireInHours:        24 * 7,
+		RefreshExpireInHours: 24 * 7,
+		CookieExpireInHours:  24 * 30,
+		FormOffset:           2,
+	}
+	_, err = AddApplication(application, lang)
+	if err != nil {
+		return err
+	}
+
+	if organization.DefaultApplication == "" {
+		organization.DefaultApplication = name
+		_, err = ormer.Engine.ID(core.PK{organization.Owner, organization.Name}).Cols("default_application").Update(organization)
+	}
+	return err
 }
 
 func deleteOrganization(organization *Organization) (bool, error) {
@@ -819,6 +918,12 @@ func IsNeedPromptMfa(org *Organization, user *User) bool {
 				return true
 			}
 			if item.Name == TotpType && user.TotpSecret == "" {
+				return true
+			}
+			if item.Name == RadiusType && !user.MfaRadiusEnabled {
+				return true
+			}
+			if item.Name == PushType && !user.MfaPushEnabled {
 				return true
 			}
 		}

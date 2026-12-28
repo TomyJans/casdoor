@@ -9,12 +9,19 @@ import * as Setting from "@/lib/setting";
 import {cn} from "@/lib/utils";
 
 /**
- * The entries that point a deployment's admins at the hosted offering, unless a
- * global admin turned them off in the global settings. Each one tags its link
- * with the place it sits in, so www.casdoor.com's analytics can tell them apart.
+ * The entries that point a deployment's admins at the hosted offering, when a
+ * global admin turned them on in the global settings of a community edition
+ * (off by default), and on the demo sites in every edition.
+ * Each one tags its link with the place it sits in, so www.casdoor.com's
+ * analytics can tell them apart.
  */
+function cloudPromotionOn(): boolean {
+  // the global settings page sets ShowCloudPromotion again on save, without the edition
+  return Conf.ShowCloudPromotion && (Conf.Edition === "Community" || Conf.ThemeShowcase);
+}
+
 export function showCloudPromo(account: any): boolean {
-  return Conf.ShowCloudPromotion && Setting.isLocalAdminUser(account);
+  return cloudPromotionOn() && Setting.isLocalAdminUser(account);
 }
 
 /**
@@ -22,7 +29,7 @@ export function showCloudPromo(account: any): boolean {
  * so only the demo deployment (door and demo.casdoor.com) advertises there.
  */
 export function showCloudLoginLink(): boolean {
-  return Conf.ShowCloudPromotion && Conf.ShowGithubCorner;
+  return cloudPromotionOn() && Conf.ShowGithubCorner;
 }
 
 function useCloudPromo(): boolean {
@@ -159,6 +166,34 @@ export function CloudMenuItem() {
         <ArrowUpRight className="ml-auto opacity-60" />
       </a>
     </DropdownMenuItem>
+  );
+}
+
+/** The console of Casdoor Cloud that hosts this instance, empty on any other deployment. */
+export function getCloudConsoleUrl(): string {
+  return Conf.UpgradeUrl ? Conf.UpgradeUrl.replace(/\/upgrade$/, "") : "";
+}
+
+/**
+ * The owner of a hosted instance signs in to the Casdoor Cloud console, not to the instance, so the sign-in page of
+ * built-in points them back to the console, which signs them in to the instance as built-in/admin.
+ */
+export function showCloudOwnerLink(application: any): boolean {
+  return getCloudConsoleUrl() !== "" && application?.organization === "built-in";
+}
+
+export function CloudOwnerLink() {
+  const url = `${getCloudConsoleUrl()}/open?host=${encodeURIComponent(window.location.host)}`;
+  return (
+    <a
+      href={url}
+      className="group inline-flex items-center gap-2 rounded-full border bg-background/80 py-1 pl-1 pr-3 text-sm text-muted-foreground shadow-sm backdrop-blur transition-colors hover:border-sky-500/50 hover:text-foreground"
+    >
+      <CloudIcon className="h-6 w-6 rounded-full" />
+      {i18next.t("login:Your Casdoor Cloud instance?")}
+      <span className="font-medium text-foreground">{i18next.t("login:Sign in from the console")}</span>
+      <ArrowUpRight className="h-3.5 w-3.5 transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5" />
+    </a>
   );
 }
 

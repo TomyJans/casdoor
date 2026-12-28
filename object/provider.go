@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/beego/beego/v2/server/web/context"
+	"github.com/casdoor/casdoor/action"
 	"github.com/casdoor/casdoor/i18n"
 	"github.com/casdoor/casdoor/idp"
 	"github.com/casdoor/casdoor/idv"
@@ -63,11 +64,12 @@ type Provider struct {
 	Content    string `xorm:"mediumtext" json:"content"` // If provider type is WeChat, Content means QRCode string by Base64 encoding
 	Receiver   string `xorm:"varchar(100)" json:"receiver"`
 
-	RegionId     string `xorm:"varchar(100)" json:"regionId"`
-	SignName     string `xorm:"varchar(100)" json:"signName"`
-	TemplateCode string `xorm:"varchar(100)" json:"templateCode"`
-	BodyTemplate string `xorm:"mediumtext" json:"bodyTemplate"` // If provider type is Custom HTTP SMS, BodyTemplate is the request body with {phoneNumber}, {code} and {content} placeholders
-	AppId        string `xorm:"varchar(100)" json:"appId"`
+	RegionId       string `xorm:"varchar(100)" json:"regionId"`
+	SignName       string `xorm:"varchar(100)" json:"signName"`
+	TemplateCode   string `xorm:"varchar(100)" json:"templateCode"`
+	TemplateParams string `xorm:"varchar(100)" json:"templateParams"` // If provider type is Tencent Cloud SMS, TemplateParams lists the template parameters in order, e.g. "code,minutes"
+	BodyTemplate   string `xorm:"mediumtext" json:"bodyTemplate"`     // If provider type is Custom HTTP SMS, BodyTemplate is the request body with {phoneNumber}, {code} and {content} placeholders
+	AppId          string `xorm:"varchar(100)" json:"appId"`
 
 	Endpoint         string `xorm:"varchar(1000)" json:"endpoint"`
 	IntranetEndpoint string `xorm:"varchar(100)" json:"intranetEndpoint"`
@@ -84,6 +86,9 @@ type Provider struct {
 	ProviderUrl string `xorm:"varchar(200)" json:"providerUrl"`
 	EnableProxy bool   `json:"enableProxy"`
 	EnablePkce  bool   `json:"enablePkce"`
+	// EnableVault keeps the tokens of the users who sign in with or connect the provider, for the agents they allow
+	EnableVault bool   `json:"enableVault"`
+	VaultScopes string `xorm:"varchar(500)" json:"vaultScopes"`
 
 	RequireMessageAuthenticator bool `json:"requireMessageAuthenticator"`
 
@@ -314,9 +319,20 @@ func UpdateProvider(id string, provider *Provider) (bool, error) {
 	if err := validateAuditProvider(provider); err != nil {
 		return false, err
 	}
+	if err := normalizeSmsTemplateParams(provider); err != nil {
+		return false, err
+	}
+	if err := CheckProviderEdition(provider); err != nil {
+		return false, err
+	}
 
 	if name != provider.Name {
-		err := providerChangeTrigger(owner, name, provider.Name)
+		err = checkProviderNameAvailable(provider, owner, name)
+		if err != nil {
+			return false, err
+		}
+
+		err = providerChangeTrigger(owner, name, provider.Name)
 		if err != nil {
 			return false, err
 		}
@@ -382,6 +398,16 @@ func AddProvider(provider *Provider) (bool, error) {
 	if err := validateAuditProvider(provider); err != nil {
 		return false, err
 	}
+	if err := normalizeSmsTemplateParams(provider); err != nil {
+		return false, err
+	}
+	if err := CheckProviderEdition(provider); err != nil {
+		return false, err
+	}
+
+	if err := checkProviderNameAvailable(provider, "", ""); err != nil {
+		return false, err
+	}
 
 	affected, err := ormer.Engine.Insert(provider)
 	if err != nil {
@@ -407,6 +433,22 @@ func DeleteProvider(provider *Provider) (bool, error) {
 	}
 
 	return affected != 0, nil
+}
+
+// ProviderTypePlugin is a provider whose code is an action installed from the Marketplace, named by SubType
+const ProviderTypePlugin = "Plugin"
+
+func (p *Provider) GetActionConfig() *action.Config {
+	return &action.Config{
+		ClientId:      p.ClientId,
+		ClientSecret:  p.ClientSecret,
+		ClientId2:     p.ClientId2,
+		ClientSecret2: p.ClientSecret2,
+		Host:          p.Host,
+		Metadata:      p.Metadata,
+		SignName:      p.SignName,
+		TemplateCode:  p.TemplateCode,
+	}
 }
 
 func GetPaymentProvider(p *Provider) (pp.PaymentProvider, error) {
@@ -509,6 +551,12 @@ func GetPaymentProvider(p *Provider) (pp.PaymentProvider, error) {
 			return nil, err
 		}
 		return pp, nil
+	} else if typ == ProviderTypePlugin {
+		module, hosts, err := getActionModule(p.Owner, p.SubType)
+		if err != nil {
+			return nil, err
+		}
+		return action.NewPaymentProvider(p.SubType, module, hosts, p.GetActionConfig()), nil
 	} else {
 		return nil, fmt.Errorf("the payment provider type: %s is not supported", p.Type)
 	}
@@ -545,6 +593,12 @@ func GetCaptchaProviderByApplication(applicationId, isCurrentProvider, lang stri
 		return nil, err
 	}
 
+	return GetCaptchaProviderByApplicationObject(application, lang)
+}
+
+// GetCaptchaProviderByApplicationObject reads the CAPTCHA provider from an application object whose providers may be
+// the ones of its organization, which a shared application of a URL client_id takes over instead of the stored ones
+func GetCaptchaProviderByApplicationObject(application *Application, lang string) (*Provider, error) {
 	if application == nil || len(application.Providers) == 0 {
 		return nil, errors.New(i18n.Translate(lang, "provider:Invalid application id"))
 	}
@@ -708,6 +762,7 @@ func FromProviderToIdpInfo(ctx *context.Context, provider *Provider) (*idp.Provi
 		UserInfoURL:   provider.CustomUserInfoUrl,
 		UserMapping:   provider.UserMapping,
 		DisableSsl:    provider.DisableSsl,
+		EnablePkce:    provider.EnablePkce,
 	}
 
 	if provider.Type == "WeChat" {
@@ -840,4 +895,21 @@ func callProviderLogoutUrl(provider *Provider, accessToken string) {
 	if resp.StatusCode >= 400 {
 		util.LogWarning(nil, "InvokeCustomProviderLogout: logout URL %s returned status %d for provider %s", provider.CustomLogoutUrl, resp.StatusCode, provider.Name)
 	}
+}
+
+func checkProviderNameAvailable(provider *Provider, oldOwner string, oldName string) error {
+	provider.Name = strings.TrimSpace(provider.Name)
+	if provider.Name == "" {
+		return errors.New("provider name can't be empty")
+	}
+
+	existing := Provider{}
+	exist, err := ormer.Engine.Where("name = ?", provider.Name).Get(&existing)
+	if err != nil {
+		return err
+	}
+	if exist && !(existing.Owner == oldOwner && existing.Name == oldName) {
+		return fmt.Errorf("the provider name \"%s\" already exists, provider names must be unique across all organizations, please use another name", provider.Name)
+	}
+	return nil
 }

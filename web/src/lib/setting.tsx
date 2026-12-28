@@ -49,7 +49,44 @@ export const StaticBaseUrl = Conf.StaticBaseUrl;
 export const MAX_PAGE_SIZE = 25;
 export const SEARCH_DEBOUNCE_MS = 300;
 
+export const PricingUrl = "https://www.casdoor.com/pricing/self-hosted";
+
+// The pricing page tagged with the place the link sits in, for the analytics of www.casdoor.com. It carries only
+// that place and the edition, never this deployment's address. A hosted instance goes to the change of its plan instead.
+export function getPricingUrl(placement: string, edition?: string): string {
+  if (Conf.UpgradeUrl) {
+    const params = new URLSearchParams({host: window.location.host});
+    if (edition && edition !== "Community") {
+      params.set("edition", edition.toLowerCase());
+    }
+    return `${Conf.UpgradeUrl}?${params}`;
+  }
+  const params = new URLSearchParams({utm_source: "casdoor", utm_medium: "product", utm_campaign: placement});
+  if (edition && edition !== "Community") {
+    params.set("edition", edition.toLowerCase());
+  }
+  return `${PricingUrl}?${params}`;
+}
+
+// the backend ends the message of a feature that needs a higher edition with " (<pricing page>)"
+const editionRequiredSuffix = ` (${PricingUrl})`;
+
 export function showMessage(type: "success" | "error" | "info" | "warning", text: string) {
+  if (type === "error" && typeof text === "string" && text.includes(editionRequiredSuffix)) {
+    if (Conf.HideUpgrades) {
+      toast.error(text.replace(editionRequiredSuffix, ""), {duration: 15000});
+      return;
+    }
+    toast.error(text.replace(editionRequiredSuffix, ""), {
+      duration: 15000,
+      action: {
+        label: i18next.t("general:View editions and pricing"),
+        onClick: () => window.open(getPricingUrl("error"), "_blank", "noopener,noreferrer"),
+      },
+    });
+    return;
+  }
+
   if (type === "success") {
     toast.success(text);
   } else if (type === "error") {
@@ -228,7 +265,7 @@ export function getThemeData(organization, application) {
   } else if (organization?.themeData?.isEnabled) {
     return organization.themeData;
   } else {
-    return Conf.ThemeDefault;
+    return Conf.getThemeDefault();
   }
 }
 
@@ -341,6 +378,10 @@ export const OtherProviderInfo = {
       logo: `${StaticBaseUrl}/img/social_twilio.svg`,
       url: "https://www.twilio.com/docs/verify",
     },
+    "Plugin": {
+      logo: `${StaticBaseUrl}/img/social_custom.png`,
+      url: "",
+    },
     "SmsBao SMS": {
       logo: `${StaticBaseUrl}/img/social_smsbao.png`,
       url: "https://www.smsbao.com/",
@@ -359,7 +400,7 @@ export const OtherProviderInfo = {
     },
     "Custom HTTP SMS": {
       logo: `${StaticBaseUrl}/img/social_default.png`,
-      url: "https://casdoor.org/docs/provider/sms/overview",
+      url: "https://casdoor.ai/docs/provider/sms/overview",
     },
     "Mock SMS": {
       logo: `${StaticBaseUrl}/img/social_default.png`,
@@ -389,11 +430,23 @@ export const OtherProviderInfo = {
     },
     "Custom HTTP Email": {
       logo: `${StaticBaseUrl}/img/social_default.png`,
-      url: "https://casdoor.org/docs/provider/email/overview",
+      url: "https://casdoor.ai/docs/provider/email/overview",
     },
     "Resend": {
       logo: `${StaticBaseUrl}/img/email_resend.png`,
       url: "https://resend.com/",
+    },
+    "Microsoft 365": {
+      logo: `${StaticBaseUrl}/img/social_microsoftonline.png`,
+      url: "https://learn.microsoft.com/exchange/client-developer/legacy-protocols/how-to-authenticate-an-imap-pop-smtp-application-by-using-oauth",
+    },
+    "Microsoft Graph": {
+      logo: `${StaticBaseUrl}/img/social_microsoftonline.png`,
+      url: "https://learn.microsoft.com/graph/api/user-sendmail",
+    },
+    "Gmail": {
+      logo: `${StaticBaseUrl}/img/social_google.png`,
+      url: "https://developers.google.com/workspace/gmail/imap/xoauth2-protocol",
     },
   },
   Storage: {
@@ -435,7 +488,7 @@ export const OtherProviderInfo = {
     },
     "Casdoor": {
       logo: `${StaticBaseUrl}/img/casdoor.png`,
-      url: "https://casdoor.org/docs/provider/storage/overview",
+      url: "https://casdoor.ai/docs/provider/storage/overview",
     },
     "CUCloud OSS": {
       logo: `${StaticBaseUrl}/img/social_cucloud.png`,
@@ -513,6 +566,10 @@ export const OtherProviderInfo = {
       logo: `${StaticBaseUrl}/img/payment_adyen.svg`,
       url: "https://www.adyen.com/",
     },
+    "Plugin": {
+      logo: `${StaticBaseUrl}/img/social_custom.png`,
+      url: "",
+    },
   },
   Captcha: {
     "Default": {
@@ -547,6 +604,10 @@ export const OtherProviderInfo = {
       logo: `${StaticBaseUrl}/img/social_cloudflare.png`,
       url: "https://www.cloudflare.com/products/turnstile/",
     },
+    "ALTCHA": {
+      logo: `${StaticBaseUrl}/img/social_altcha.svg`,
+      url: "https://altcha.org",
+    },
   },
   AI: {
     "OpenAI API - GPT": {
@@ -555,13 +616,17 @@ export const OtherProviderInfo = {
     },
   },
   Notification: {
+    "Plugin": {
+      logo: `${StaticBaseUrl}/img/social_custom.png`,
+      url: "",
+    },
     "Telegram": {
       logo: `${StaticBaseUrl}/img/social_telegram.png`,
       url: "https://telegram.org/",
     },
     "Custom HTTP": {
       logo: `${StaticBaseUrl}/img/email_default.png`,
-      url: "https://casdoor.org/docs/provider/notification/overview",
+      url: "https://casdoor.ai/docs/provider/notification/overview",
     },
     "DingTalk": {
       logo: `${StaticBaseUrl}/img/social_dingtalk.png`,
@@ -660,6 +725,10 @@ export const OtherProviderInfo = {
     "Alibaba Cloud": {
       logo: `${StaticBaseUrl}/img/social_aliyun.png`,
       url: "https://www.aliyun.com/product/idverification",
+    },
+    "Plugin": {
+      logo: `${StaticBaseUrl}/img/social_custom.png`,
+      url: "",
     },
   },
   Audit: {
@@ -780,6 +849,10 @@ export const GetTranslatedUserItems = () => {
     {name: "Roles", label: i18next.t("general:Roles")},
     {name: "Permissions", label: i18next.t("general:Permissions")},
     {name: "3rd-party logins", label: i18next.t("user:3rd-party logins")},
+    {name: "Sessions", label: i18next.t("general:Sessions")},
+    {name: "AI apps", label: i18next.t("agent:AI apps")},
+    {name: "Connected accounts", label: i18next.t("agent:Connected accounts")},
+    {name: "Approvals", label: i18next.t("agent:Approvals")},
     {name: "Properties", label: i18next.t("user:Properties")},
     {name: "Is online", label: i18next.t("user:Is online")},
     {name: "Is admin", label: i18next.t("user:Is admin")},
@@ -1159,6 +1232,35 @@ export const MfaRuleOptional = "Optional";
 
 export const RequiredUpdatePassword = "RequiredUpdatePassword";
 
+/** the provider of the sign-in requires a verified phone or email before the application gets a code */
+export const RequiredContact = "RequiredContact";
+
+export function goToContactPrompt(applicationName: string | undefined, requiredContact: string) {
+  // the prompt page signs in again from here once the contact is verified
+  const signinUrl = localStorage.getItem("signinUrl");
+  if (signinUrl) {
+    sessionStorage.setItem("signinUrl", signinUrl);
+  }
+  const query = `?contact=${encodeURIComponent(requiredContact ?? "")}`;
+  goToLink(applicationName ? `/prompt/${encodeURIComponent(applicationName)}${query}` : `/prompt${query}`);
+}
+
+/** whether the phone or email that requiredContact names is verified, an email or phone a code is about to verify counts too */
+export function isRequiredContactMet(requiredContact: string, hasPhone: boolean, hasEmail: boolean) {
+  switch (requiredContact) {
+  case "Phone":
+    return hasPhone;
+  case "Email":
+    return hasEmail;
+  case "Phone or Email":
+    return hasPhone || hasEmail;
+  case "Phone and Email":
+    return hasPhone && hasEmail;
+  default:
+    return true;
+  }
+}
+
 export function goToUpdatePassword(applicationName?: string) {
   // remember where the login was started from, to go back after the password is updated
   const signinUrl = localStorage.getItem("signinUrl");
@@ -1220,6 +1322,11 @@ export function parseJson(s) {
 
 export function myParseInt(i) {
   const res = parseInt(i);
+  return isNaN(res) ? 0 : res;
+}
+
+export function myParseFloat(i) {
+  const res = parseFloat(i);
   return isNaN(res) ? 0 : res;
 }
 
@@ -1307,6 +1414,18 @@ export function isLocalAdminUser(account) {
     return false;
   }
   return account.isAdmin === true || isAdminUser(account);
+}
+
+// the ID is cleared from the user when the organization's "ID" account item hides it,
+// so fall back to the owner and name
+export function isSelfUser(account, user) {
+  if (!account || !user) {
+    return false;
+  }
+  if (user.id && account.id) {
+    return user.id === account.id;
+  }
+  return account.owner === user.owner && account.name === user.name;
 }
 
 export function deepCopy(obj) {
@@ -1470,11 +1589,11 @@ export function isCustomOAuthType(type) {
 }
 
 export function getProviderLogoURL(provider) {
-  if (isCustomOAuthType(provider.type) && provider.customLogo) {
+  if ((isCustomOAuthType(provider.type) || provider.type === "Plugin") && provider.customLogo) {
     return provider.customLogo;
   }
   if (provider.category === "OAuth") {
-    const type = isCustomOAuthType(provider.type) ? "Custom" : provider.type;
+    const type = isCustomOAuthType(provider.type) || provider.type === "Plugin" ? "Custom" : provider.type;
     return `${StaticBaseUrl}/img/social_${type.toLowerCase()}.png`;
   } else {
     const info = OtherProviderInfo[provider.category]?.[provider.type];
@@ -1579,6 +1698,7 @@ export function getProviderTypeOptions(category) {
         {id: "Custom9", name: "Custom9"},
         {id: "Custom10", name: "Custom10"},
         {id: "Custom Flexible", name: "Custom Flexible"},
+        {id: "Plugin", name: "Plugin"},
       ]
     );
   } else if (category === "Email") {
@@ -1591,6 +1711,9 @@ export function getProviderTypeOptions(category) {
         {id: "SendGrid", name: "SendGrid"},
         {id: "Custom HTTP Email", name: "Custom HTTP Email"},
         {id: "Resend", name: "Resend"},
+        {id: "Microsoft 365", name: "Microsoft 365"},
+        {id: "Microsoft Graph", name: "Microsoft Graph"},
+        {id: "Gmail", name: "Gmail"},
       ]
     );
   } else if (category === "SMS") {
@@ -1614,6 +1737,7 @@ export function getProviderTypeOptions(category) {
         {id: "SmsBao SMS", name: "SmsBao SMS"},
         {id: "SUBMAIL SMS", name: "SUBMAIL SMS"},
         {id: "Msg91 SMS", name: "Msg91 SMS"},
+        {id: "Plugin", name: "Plugin"},
       ]
     );
   } else if (category === "Storage") {
@@ -1654,6 +1778,7 @@ export function getProviderTypeOptions(category) {
       {id: "FastSpring", name: "FastSpring"},
       {id: "Lemon Squeezy", name: "Lemon Squeezy"},
       {id: "Adyen", name: "Adyen"},
+      {id: "Plugin", name: "Plugin"},
     ]);
   } else if (category === "Captcha") {
     return ([
@@ -1664,6 +1789,7 @@ export function getProviderTypeOptions(category) {
       {id: "Aliyun Captcha", name: "Aliyun Captcha"},
       {id: "GEETEST", name: "GEETEST"},
       {id: "Cloudflare Turnstile", name: "Cloudflare Turnstile"},
+      {id: "ALTCHA", name: "ALTCHA"},
     ]);
   } else if (category === "Notification") {
     return ([
@@ -1687,6 +1813,7 @@ export function getProviderTypeOptions(category) {
       {id: "Viber", name: "Viber"},
       {id: "CUCloud", name: "CUCloud"},
       {id: "WeCom", name: "WeCom"},
+      {id: "Plugin", name: "Plugin"},
     ]);
   } else if (category === "Face ID") {
     return ([
@@ -1701,6 +1828,7 @@ export function getProviderTypeOptions(category) {
     return ([
       {id: "Jumio", name: "Jumio"},
       {id: "Alibaba Cloud", name: "Alibaba Cloud"},
+      {id: "Plugin", name: "Plugin"},
     ]);
   } else if (category === "Audit") {
     return ([
@@ -1807,7 +1935,7 @@ export function getProvidersRule(application, item) {
 // The login page offers a credential form, the sign-in providers or a QR panel; without any of them it has nothing to sign in with.
 export function hasAnySigninMethod(application) {
   if (isPasswordEnabled(application) || isCodeSigninEnabled(application) || isWebAuthnEnabled(application) ||
-    isLdapEnabled(application) || isFaceIdEnabled(application) || isMagicLinkEnabled(application)) {
+    isLdapEnabled(application) || isFaceIdEnabled(application) || isMagicLinkEnabled(application) || isCertLoginEnabled(application)) {
     return true;
   }
   const providersShown = (application?.signinItems ?? []).some(item => item.name === "Providers" && item.visible);
@@ -1851,6 +1979,10 @@ export function isFaceIdEnabled(application) {
 
 export function isMagicLinkEnabled(application) {
   return isSigninMethodEnabled(application, "Magic link");
+}
+
+export function isCertLoginEnabled(application) {
+  return isSigninMethodEnabled(application, "Certificate");
 }
 
 
@@ -2433,6 +2565,7 @@ export function getApiPaths() {
   res.push("new-user"); // Custom event for new user creation
   res.push("new-user-ldap"); // Custom event for new user creation via LDAP sync
   res.push("new-user-syncer"); // Custom event for new user creation via syncer
+  res.push("ciba-request"); // Custom event for an application or agent asking the user to approve, with ${link} and ${message}
 
   // CRUD operations for objects
   objects.forEach(obj => {
@@ -2450,6 +2583,7 @@ export function getApiPaths() {
       res.push("check-user-password", "set-password", "reset-email-or-phone", "merge-user");
       res.push("verify-identification");
       res.push("forbid-user", "unforbid-user"); // Custom events for the user being forbidden or unforbidden by any path
+      res.push("soft-delete-user", "restore-user", "purge-user"); // Custom events for the user being soft-deleted, restored or deleted for good by any path
     }
     if (obj === "group") {
       res.push("upload-groups");
@@ -2593,6 +2727,11 @@ export function getForgetLink(application) {
   return application.forgetUrl;
 }
 
+/** The backend never signs anyone up into the built-in organization, whose members are global admins. */
+export function isSignupAllowed(application) {
+  return !!application?.enableSignUp && application.organization !== "built-in";
+}
+
 /** The OAuth params have to survive the hop, or the signup cannot hand back a code. */
 export function getSignupLink(application) {
   if (!application) {
@@ -2615,14 +2754,27 @@ export function getSignupLink(application) {
   return url + window.location.search;
 }
 
-/** The sign-in URL carries the OAuth params, so remember it before leaving for the signup or forget page. */
-export function storeSigninUrl() {
-  sessionStorage.setItem("signinUrl", getRoutePath() + window.location.search);
+function getSigninUrlApplicationKey(application) {
+  return application ? `${application.organization}/${application.name}` : "";
 }
 
-export function getStoredSigninUrl() {
+/** The sign-in URL carries the OAuth params, so remember it before leaving for the signup or forget page. */
+export function storeSigninUrl(application, signinUrl?: string) {
+  sessionStorage.setItem("signinUrl", signinUrl ?? getRoutePath() + window.location.search);
+  sessionStorage.setItem("signinUrlApplication", getSigninUrlApplicationKey(application));
+}
+
+/** A sign-in URL stored for another application is ignored, so its page links back to its own sign-in. */
+export function getStoredSigninUrl(application?) {
   const signinUrl = sessionStorage.getItem("signinUrl");
-  return signinUrl?.startsWith("/") ? signinUrl : "";
+  if (!signinUrl?.startsWith("/")) {
+    return "";
+  }
+  const storedApplication = sessionStorage.getItem("signinUrlApplication");
+  if (application && storedApplication && storedApplication !== getSigninUrlApplicationKey(application)) {
+    return "";
+  }
+  return signinUrl;
 }
 
 export function getLoginLink(application) {

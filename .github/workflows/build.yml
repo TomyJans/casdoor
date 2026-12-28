@@ -43,7 +43,7 @@ jobs:
       - uses: actions/checkout@v3
       - uses: actions/setup-node@v3
         with:
-          node-version: 20
+          node-version: 24
           cache: "yarn"
           cache-dependency-path: ./web/yarn.lock
       - run: yarn install
@@ -53,7 +53,7 @@ jobs:
       - run: CI=false yarn run build
         working-directory: ./web
       - name: Upload build artifacts
-        if: github.repository == 'TomyJan/casdoor' && github.event_name == 'push'
+        if: github.repository == 'TomyJans/casdoor' && github.event_name == 'push'
         uses: actions/upload-artifact@v4
         with:
           name: frontend-build-${{ github.run_id }}
@@ -88,7 +88,7 @@ jobs:
             "name": "casdoor-web",
             "version": "0.0.0-c${GITHUB_SHA}",
             "description": "The built frontend of Casdoor commit ${GITHUB_SHA}, for serving it from a CDN",
-            "license": "Apache-2.0",
+            "license": "SEE LICENSE IN LICENSE",
             "homepage": "https://casdoor.org",
             "repository": {
               "type": "git",
@@ -96,6 +96,7 @@ jobs:
             }
           }
           EOF
+          printf '%s\n' "The code built from web/src/ee is licensed under the Casdoor Enterprise License: https://github.com/casdoor/casdoor/blob/${GITHUB_SHA}/ee/LICENSE" "Everything else is licensed under the Apache License 2.0: https://github.com/casdoor/casdoor/blob/${GITHUB_SHA}/LICENSE" > LICENSE
           if npm view "casdoor-web@0.0.0-c${GITHUB_SHA}" version >/dev/null 2>&1; then
             echo "casdoor-web@0.0.0-c${GITHUB_SHA} is already published, skipping"
           else
@@ -182,7 +183,7 @@ jobs:
           initAdminPassword: "123"
       - uses: actions/setup-node@v3
         with:
-          node-version: 20
+          node-version: 24
           cache: "yarn"
           cache-dependency-path: ./web/yarn.lock
       # Restored before `yarn install`, whose Cypress postinstall is what fills
@@ -233,7 +234,7 @@ jobs:
     permissions:
       contents: write
     # The tag-release workflow pushes `vX.Y.Z` tags to publish a release.
-    if: github.repository == 'TomyJan/casdoor' && startsWith(github.ref, 'refs/tags/v')
+    if: github.repository == 'TomyJans/casdoor' && startsWith(github.ref, 'refs/tags/v')
     needs: [frontend, backend, linter, e2e]
     steps:
       - name: Checkout
@@ -285,7 +286,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    if: github.repository == 'TomyJan/casdoor' && startsWith(github.ref, 'refs/tags/v')
+    if: github.repository == 'TomyJans/casdoor' && startsWith(github.ref, 'refs/tags/v')
     needs: [frontend, backend, linter, e2e]
     steps:
       - name: Checkout
@@ -331,6 +332,7 @@ jobs:
           target: STANDARD
           platforms: linux/amd64,linux/arm64
           push: true
+          build-args: VERSION=${{ github.ref_name }}
           tags: |
             tomyjan/casdoor:${{ steps.version.outputs.version }}
             ${{ steps.version.outputs.prerelease == 'false' && 'tomyjan/casdoor:latest' || '' }}
@@ -342,6 +344,7 @@ jobs:
           target: ALLINONE
           platforms: linux/amd64,linux/arm64
           push: true
+          build-args: VERSION=${{ github.ref_name }}
           tags: |
             tomyjan/casdoor-all-in-one:${{ steps.version.outputs.version }}
             ${{ steps.version.outputs.prerelease == 'false' && 'tomyjan/casdoor-all-in-one:latest' || '' }}

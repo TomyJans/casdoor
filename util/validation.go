@@ -39,7 +39,7 @@ func init() {
 	ReFieldWhiteList, _ = regexp.Compile(`^[A-Za-z0-9]+$`)
 	ReFieldWhiteListIdentifier, _ = regexp.Compile(`^[A-Za-z][A-Za-z0-9_]*$`)
 	ReUserName, _ = regexp.Compile("^[a-zA-Z0-9]+([-._][a-zA-Z0-9]+)*$")
-	ReUserNameWithEmail, _ = regexp.Compile(`^([a-zA-Z0-9]+([-._][a-zA-Z0-9]+)*)|([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})$`) // Add support for email formats
+	ReUserNameWithEmail, _ = regexp.Compile(`^(([a-zA-Z0-9]+([-._][a-zA-Z0-9]+)*)|([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}))$`) // Add support for email formats
 }
 
 func IsEmailValid(email string) bool {
@@ -161,5 +161,8 @@ func IsValidOrigin(origin string) (bool, error) {
 	}
 
 	res := originHostOnly == "http://localhost" || originHostOnly == "https://localhost" || originHostOnly == "http://127.0.0.1" || originHostOnly == "http://casdoor-authenticator" || strings.HasSuffix(originHostOnly, ".chromiumapp.org")
+	// the browser extension that fills sign-in forms calls the API with a bearer token from its service worker, a
+	// cross-origin request with cookies is still treated as anonymous
+	res = res || urlObj.Scheme == "chrome-extension" || urlObj.Scheme == "moz-extension"
 	return res, nil
 }

@@ -24,13 +24,11 @@ import (
 	"math"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/beevik/etree"
 	"github.com/casdoor/casdoor/i18n"
 	"github.com/casdoor/casdoor/util"
-	dsig "github.com/russellhaering/goxmldsig"
 )
 
 type CasServiceResponse struct {
@@ -130,30 +128,18 @@ type Saml11AssertionArtifact struct {
 }
 
 // st is short for service ticket
-var stToServiceResponse sync.Map
+var stToServiceResponse = newSharedMap[*CasAuthenticationSuccessWrapper]("cas_st")
 
 // pgt is short for proxy granting ticket
-var pgtToServiceResponse sync.Map
+var pgtToServiceResponse = newSharedMap[*CasAuthenticationSuccessWrapper]("cas_pgt")
 
 const casTicketTimeout = 5 * time.Minute
 
+// a proxy granting ticket has no expiry in CAS, it is kept until it is used or a day has passed
+const casPgtTimeout = 24 * time.Hour
+
 func isCasTicketExpired(wrapper *CasAuthenticationSuccessWrapper) bool {
 	return time.Since(wrapper.IssuedTime) > casTicketTimeout
-}
-
-func InitCleanupCasTickets() {
-	util.SafeGoroutine(func() {
-		ticker := time.NewTicker(time.Minute)
-		defer ticker.Stop()
-		for range ticker.C {
-			stToServiceResponse.Range(func(key, value any) bool {
-				if isCasTicketExpired(value.(*CasAuthenticationSuccessWrapper)) {
-					stToServiceResponse.Delete(key)
-				}
-				return true
-			})
-		}
-	})
 }
 
 func CheckCasLogin(application *Application, lang string, service string) error {
@@ -170,7 +156,7 @@ func StoreCasTokenForPgt(token *CasAuthenticationSuccess, service, userId string
 		Service:               service,
 		UserId:                userId,
 		Application:           application,
-	})
+	}, casPgtTimeout)
 	return pgt
 }
 
@@ -180,20 +166,19 @@ func GenerateId() {
 
 // GetCasTokenByPgt returns the token of the proxy granting ticket, nil if not found
 func GetCasTokenByPgt(pgt string) *CasAuthenticationSuccessWrapper {
-	if responseWrapperType, ok := pgtToServiceResponse.LoadAndDelete(pgt); ok {
-		return responseWrapperType.(*CasAuthenticationSuccessWrapper)
+	if wrapper, ok := pgtToServiceResponse.LoadAndDelete(pgt); ok {
+		return wrapper
 	}
 	return nil
 }
 
 // GetCasTokenByTicket returns the token of the service or proxy ticket, nil if not found
 func GetCasTokenByTicket(ticket string) *CasAuthenticationSuccessWrapper {
-	responseWrapperType, ok := stToServiceResponse.LoadAndDelete(ticket)
+	wrapper, ok := stToServiceResponse.LoadAndDelete(ticket)
 	if !ok {
 		return nil
 	}
 
-	wrapper := responseWrapperType.(*CasAuthenticationSuccessWrapper)
 	if isCasTicketExpired(wrapper) {
 		return nil
 	}
@@ -213,7 +198,7 @@ func StoreCasTokenForProxyTicket(token *CasAuthenticationSuccess, targetService,
 		UserId:                userId,
 		Application:           application,
 		IssuedTime:            time.Now(),
-	})
+	}, casTicketTimeout)
 	return proxyTicket
 }
 
@@ -304,7 +289,7 @@ func GenerateCasToken(userId string, service string, application string) (string
 		UserId:                userId,
 		Application:           application,
 		IssuedTime:            time.Now(),
-	})
+	}, casTicketTimeout)
 	return st, nil
 }
 
@@ -354,7 +339,7 @@ func GetValidationBySaml(samlRequest string, host string) (string, string, error
 		return "", "", err
 	}
 
-	cert, err := getCertByApplication(application)
+	cert, err := GetCertByApplication(application)
 	if err != nil {
 		return "", "", err
 	}
@@ -365,12 +350,10 @@ func GetValidationBySaml(samlRequest string, host string) (string, string, error
 
 	block, _ := pem.Decode([]byte(cert.Certificate))
 	certificate := base64.StdEncoding.EncodeToString(block.Bytes)
-	randomKeyStore := &X509Key{
-		PrivateKey:      cert.PrivateKey,
-		X509Certificate: certificate,
+	ctx, err := newCertXmlSigningContext(cert, certificate)
+	if err != nil {
+		return "", "", err
 	}
-
-	ctx := dsig.NewDefaultSigningContext(randomKeyStore)
 	ctx.Hash = crypto.SHA1
 	signedXML, err := ctx.SignEnveloped(samlResponse)
 	if err != nil {
